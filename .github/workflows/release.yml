@@ -1,0 +1,78 @@
+name: Release
+
+# Two ways to release:
+# - push a tag `vX.Y.Z` (it must match "version" in manifest.json), or
+# - run this workflow by hand: it tags the chosen commit with the manifest
+#   version and releases that.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MANIFEST: custom_components/novy_pureline_pro/manifest.json
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Determine version
+        id: version
+        run: |
+          version=$(jq -r .version "$MANIFEST")
+          tag="v${version}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ "${GITHUB_REF_NAME}" != "${tag}" ]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match manifest version ${version}"
+              exit 1
+            fi
+          elif git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::Tag ${tag} already exists: bump the version in manifest.json first"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run tests
+        run: |
+          python -m pip install pytest
+          python -m pytest tests -q
+
+      - name: Build zip
+        run: |
+          cd custom_components/novy_pureline_pro
+          zip -r "${GITHUB_WORKSPACE}/novy_pureline_pro.zip" . -x '*__pycache__*'
+
+      - name: Create tag
+        if: github.ref_type != 'tag'
+        run: |
+          git tag "${{ steps.version.outputs.tag }}" "${GITHUB_SHA}"
+          git push origin "${{ steps.version.outputs.tag }}"
+
+      - name: Create GitHub release
+        run: |
+          args=(--title "${{ steps.version.outputs.tag }}" --generate-notes --verify-tag)
+          if [ "${{ inputs.prerelease }}" = "true" ]; then args+=(--prerelease); fi
+          gh release create "${{ steps.version.outputs.tag }}" \
+            novy_pureline_pro.zip "${args[@]}"
