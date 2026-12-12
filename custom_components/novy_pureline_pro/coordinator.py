@@ -108,7 +108,9 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     last.rssi,
                 )
             else:
-                _LOGGER.warning(
+                # Debug only: at startup the hood is often not advertised yet.
+                # A lasting outage is logged by the client after 5 minutes.
+                _LOGGER.debug(
                     "Device %s not found in HA Bluetooth registry at all. "
                     "Make sure the hood is powered on and the HA Bluetooth "
                     "integration (or an ESPHome BT proxy) can reach it. "
@@ -162,9 +164,21 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Only attempt to connect when we have a connectable device
         if not self._client.is_connected and service_info.connectable and self._client.can_attempt_connect():
             self.hass.async_create_task(
-                self._client.connect(),
+                self._connect_quietly(),
                 name=f"purelinepro_connect_{self._address}",
             )
+
+    async def _connect_quietly(self) -> None:
+        """Connect from an advertisement; a failure is the client's to log.
+
+        The client notes every failed attempt and logs the outage once it has
+        lasted; without this wrapper the exception would surface as an
+        unretrieved task error on every advertisement-triggered attempt.
+        """
+        try:
+            await self._client.connect()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Connect on advertisement failed: %s", err)
 
     # ------------------------------------------------------------------
     # Public helpers used by entity platforms

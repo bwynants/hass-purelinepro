@@ -35,6 +35,12 @@ _STATUS_CYCLE_SLEEP = 3
 # Every Nth poll (~30s) also refresh the slow-changing extended status (402/403/404).
 _STATUS_CYCLE_INTERVAL = 10
 
+# A connection problem is only logged once the hood has been unreachable this
+# long. BLE links through a proxy drop and come back within seconds many times
+# a day; logging every failed attempt buried the log in warnings (119 in ten
+# minutes while the hood was off). Shorter outages are logged at debug level.
+CONNECTION_PROBLEM_LOG_DELAY_S = 300
+
 _STATUS_CYCLE_EXTRA_CMDS = [CMD_HOOD_STATUS, CMD_HOOD_STATUS_402, CMD_HOOD_STATUS_403, CMD_HOOD_STATUS_404]
 
 class PurelineProClient:
@@ -73,6 +79,10 @@ class PurelineProClient:
         self._reconnect_task: asyncio.Task[None] | None = None
         
         self._last_connect_attempt: float = 0.0
+        # Loop time of the first failed connect attempt of the current outage
+        # (None while connected), and whether that outage has been logged.
+        self._down_since: float | None = None
+        self._down_logged: bool = False
         self._connect_cooldown = 8.0   # seconds
 
         self.fast_count : int = 0
@@ -107,13 +117,16 @@ class PurelineProClient:
         return self._client is not None and self._client.is_connected
 
     async def connect(self) -> None:
-        _LOGGER.info("connect() Pureline Pro")
         """Open the BLE connection and subscribe to NUS notifications.
 
         Guards against concurrent calls: if a connect attempt is already in
         progress the second caller waits for it to finish rather than returning
         immediately, so callers always see a settled is_connected state.
+
+        A failure is noted for the outage log (see _note_connect_failure) and
+        re-raised; callers log it at debug level only.
         """
+        _LOGGER.debug("connect() Pureline Pro")
         if self.is_connected:
             _LOGGER.debug("connect() called but already connected — skipping")
             return
@@ -132,8 +145,38 @@ class PurelineProClient:
         self._connecting = True
         try:
             await self._do_connect()
+        except Exception as err:
+            self._note_connect_failure(err)
+            raise
         finally:
             self._connecting = False
+        self._note_connected()
+
+    def _note_connect_failure(self, err: Exception) -> None:
+        """Log a connection problem, but only once it has lasted a while."""
+        now = asyncio.get_event_loop().time()
+        if self._down_since is None:
+            self._down_since = now
+        down_for = now - self._down_since
+        if not self._down_logged and down_for >= CONNECTION_PROBLEM_LOG_DELAY_S:
+            self._down_logged = True
+            _LOGGER.warning(
+                "Pureline Pro %s unreachable for %d min, still retrying: %s",
+                self._address, down_for // 60, err,
+            )
+        else:
+            _LOGGER.debug("Connect to %s failed: %s", self._address, err)
+
+    def _note_connected(self) -> None:
+        """End the current outage; say so if it was logged."""
+        if self._down_logged and self._down_since is not None:
+            down_for = asyncio.get_event_loop().time() - self._down_since
+            _LOGGER.warning(
+                "Pureline Pro %s reachable again after %d min",
+                self._address, down_for // 60,
+            )
+        self._down_since = None
+        self._down_logged = False
 
     async def _do_connect(self) -> None:
         """Internal: perform the actual BLE connection."""
@@ -178,7 +221,7 @@ class PurelineProClient:
         await asyncio.sleep(0.5)
 
         await self._client.start_notify(UART_TX_CHAR_UUID, self._on_notification)
-        _LOGGER.info("Connected to Pureline Pro %s", self._address)
+        _LOGGER.debug("Connected to Pureline Pro %s", self._address)
         self._notification_active = True
         self.fast_count = 0
 
@@ -323,10 +366,11 @@ class PurelineProClient:
 
             try:
                 await self.connect()
-                _LOGGER.info("Reconnected successfully")
+                _LOGGER.debug("Reconnected successfully")
                 return
             except Exception as err:
-                _LOGGER.error("Reconnect attempt failed: %s", err)
+                # Already noted by connect(); logged once the outage lasts.
+                _LOGGER.debug("Reconnect attempt failed: %s", err)
 
     # ----------------------------------------x--------------------------
     # Internal — notification / packet parsing
@@ -496,7 +540,8 @@ class PurelineProClient:
             try:
                 await self.connect()
             except Exception as err:
-                _LOGGER.warning(
+                # Already noted by connect(); logged once the outage lasts.
+                _LOGGER.debug(
                     "Initial connect failed: %s — retrying in %ds",
                     err, RECONNECT_DELAY_S,
                 )
