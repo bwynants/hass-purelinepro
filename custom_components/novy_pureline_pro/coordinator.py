@@ -22,6 +22,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -105,6 +106,9 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # True while the countdown itself switches the fan off.
         self._auto_off_switching: bool = False
         self._auto_off_store = auto_off_store(hass, entry.entry_id)
+
+        # Firmware version last written to the device registry.
+        self._device_firmware: str | None = None
 
     # ------------------------------------------------------------------
     # DataUpdateCoordinator hooks
@@ -346,6 +350,9 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Merge incoming state and notify all HA entities."""
         previous_speed = self.data.get("fan_speed")
         self.data.update(state)
+        firmware = state.get("firmware_version")
+        if firmware and firmware != self._device_firmware:
+            self._update_device_firmware(firmware)
         # Cancel software auto-off if the hood's own stop-timer became active
         # (C++ comment: "we can not have 2 timers running"), if the fan has
         # been turned off by other means, or if the fan speed was raised
@@ -377,6 +384,24 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     f"speed_raised={speed_raised} ({previous_speed}->{new_speed})"
                 )
         self.async_set_updated_data(self.data)
+
+    def _update_device_firmware(self, firmware: str) -> None:
+        """Show the hood's firmware version on its device page.
+
+        The version comes with the 402 status packet, usually after the
+        entities, and with them the device, have been created.
+        """
+        registry = dr.async_get(self.hass)
+        device = registry.async_get_device(
+            identifiers={(DOMAIN, self.config_entry.entry_id)}
+        )
+        if device is None:
+            # Not registered yet: build_device_info supplies the version
+            # when the entities are added.
+            return
+        if device.sw_version != firmware:
+            registry.async_update_device(device.id, sw_version=firmware)
+        self._device_firmware = firmware
 
     def start_auto_off(self, duration_seconds: int, speed: int | None = None) -> None:
         """Start (or restart) the software delayed-off countdown.

@@ -41,7 +41,7 @@ class _BasePurelineBinarySensor(
         self, coordinator: "PurelineProCoordinator", entry: "PurelineProConfigEntry"
     ) -> None:
         super().__init__(coordinator)
-        self._attr_device_info = build_device_info(entry.entry_id)
+        self._attr_device_info = build_device_info(entry)
 
     @property
     def available(self) -> bool:

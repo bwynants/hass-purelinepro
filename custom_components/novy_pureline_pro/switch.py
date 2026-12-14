@@ -40,7 +40,7 @@ class _BaseSwitch(CoordinatorEntity["PurelineProCoordinator"], SwitchEntity):
     ) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_{unique_suffix}"
-        self._attr_device_info = build_device_info(entry.entry_id)
+        self._attr_device_info = build_device_info(entry)
 
     @property
     def available(self) -> bool:

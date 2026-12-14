@@ -41,7 +41,7 @@ class ExtractorFanEntity(CoordinatorEntity["PurelineProCoordinator"], FanEntity)
     ) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_fan"
-        self._attr_device_info = build_device_info(entry.entry_id)
+        self._attr_device_info = build_device_info(entry)
 
     @property
     def available(self) -> bool:
