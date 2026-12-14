@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import time
+from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.bluetooth import (
@@ -18,7 +19,8 @@ from homeassistant.components.bluetooth import (
     async_register_callback,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -62,6 +64,14 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     The callback is unregistered automatically when the config entry is
     unloaded via ``entry.async_on_unload``.
+
+    Lifecycle
+    ---------
+    Every task (the client's poll and reconnect loops, connects triggered by
+    an advertisement, the Delayed Off countdown) is a background task of the
+    config entry, so Home Assistant cancels them when the entry unloads or
+    its setup fails. The BLE link is closed by ``disconnect``, registered
+    with ``entry.async_on_unload`` and for the Home Assistant stop event.
     """
 
     config_entry: PurelineProConfigEntry
@@ -79,6 +89,7 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             on_state_update=self._on_state_update,
             on_disconnect=self._on_disconnect,
             ble_device_factory=self._get_ble_device,
+            task_factory=self._create_background_task,
         )
 
         # Software auto-off countdown (mirrors C++ auto_off_timer_).
@@ -102,6 +113,18 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_setup(self) -> None:
         """One-time setup called automatically on the first coordinator refresh."""
         _LOGGER.info("Setting up Pureline Pro %s", self._address)
+
+        # Close the BLE link when the entry unloads, when its setup fails
+        # further on, and when Home Assistant stops (entries are not unloaded
+        # then). Registered first on purpose: unload callbacks run in reverse
+        # order, so the advertisement callback below is gone before the link
+        # closes and cannot start a new connect meanwhile.
+        self.config_entry.async_on_unload(self.disconnect)
+        self.config_entry.async_on_unload(
+            self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STOP, self._async_on_hass_stop
+            )
+        )
         
         # Seed from HA's BT cache — try connectable first, then any advertisement.
         # Do NOT block here waiting for an advertisement: config-entry setup must
@@ -187,10 +210,25 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         # Only attempt to connect when we have a connectable device
         if not self._client.is_connected and service_info.connectable and self._client.can_attempt_connect():
-            self.hass.async_create_task(
-                self._connect_quietly(),
-                name=f"purelinepro_connect_{self._address}",
+            self._create_background_task(
+                self._connect_quietly(), f"purelinepro_connect_{self._address}"
             )
+
+    def _create_background_task(
+        self, coro: Coroutine[Any, Any, None], name: str
+    ) -> asyncio.Task[None]:
+        """Create a task that ends with the config entry.
+
+        Does not hold up the startup of Home Assistant and is cancelled when
+        the entry unloads. Also handed to the BLE client for its own loops.
+        """
+        return self.config_entry.async_create_background_task(
+            self.hass, coro, name, eager_start=False
+        )
+
+    async def _async_on_hass_stop(self, _event: Event) -> None:
+        """Release the hood when Home Assistant stops."""
+        await self.disconnect()
 
     async def _connect_quietly(self) -> None:
         """Connect from an advertisement; a failure is the client's to log.
@@ -233,6 +271,11 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         The stored deadline is kept: the countdown resumes when the entry is
         set up again (reload, restart of Home Assistant).
+
+        Nothing here may await before the client's disconnect() is entered:
+        on unload Home Assistant cancels the entry's tasks right after this
+        coroutine reaches its first await, and the client must be closed by
+        then (see PurelineProClient.disconnect).
         """
         self._stop_auto_off_task()
         await self._client.disconnect()

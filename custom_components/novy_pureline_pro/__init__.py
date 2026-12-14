@@ -33,11 +33,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: PurelineProConfigEntry) 
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PurelineProConfigEntry) -> bool:
-    """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        await entry.runtime_data.disconnect()
-    return unload_ok
+    """Unload a config entry.
+
+    The BLE link is closed by the coordinator's unload callback, which runs
+    once this returns True.
+    """
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: PurelineProConfigEntry) -> None:

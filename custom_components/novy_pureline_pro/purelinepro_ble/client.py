@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from .const import (
@@ -31,6 +31,15 @@ StateCallback = Callable[[dict[str, Any]], None]
 # Factory that returns an up-to-date BLEDevice (or None). Provided by the HA
 # coordinator so that every connect() attempt uses the best available backend.
 BLEDeviceFactory = Callable[[], Any]  # Returns bleak.backends.device.BLEDevice | None
+
+# Creates the client's background tasks (poll loop, reconnect loop) from a
+# coroutine and a task name. Lets the owner tie them to its own lifecycle:
+# the HA coordinator makes them config entry tasks, cancelled on unload.
+TaskFactory = Callable[[Coroutine[Any, Any, None], str], "asyncio.Task[None]"]
+
+
+def _create_task(coro: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
+    return asyncio.create_task(coro, name=name)
 
 # Seconds between polls: request the main status packet (400) every 3s.
 _STATUS_CYCLE_SLEEP = 3
@@ -62,6 +71,12 @@ class PurelineProClient:
         ble_device_factory: Optional callable returning a BLEDevice for the
             current address; used with ``bleak_retry_connector`` when running
             inside Home Assistant.
+        task_factory: Optional callable that creates the client's background
+            tasks; plain ``asyncio.create_task`` when omitted.
+
+    The tasks may be cancelled from outside (Home Assistant does so when the
+    config entry unloads). Call ``disconnect()`` as well: cancelling the tasks
+    alone leaves the BLE link open.
     """
 
     def __init__(
@@ -70,11 +85,13 @@ class PurelineProClient:
         on_state_update: StateCallback,
         on_disconnect: Callable[[], None] | None = None,
         ble_device_factory: BLEDeviceFactory | None = None,
+        task_factory: TaskFactory | None = None,
     ) -> None:
         self._address = address
         self._on_state_update = on_state_update
         self._on_disconnect_cb = on_disconnect
         self._ble_device_factory = ble_device_factory
+        self._task_factory: TaskFactory = task_factory or _create_task
 
         self._client: Any = None  # BleakClient at runtime
         self._poll_task: asyncio.Task[None] | None = None
@@ -172,7 +189,7 @@ class PurelineProClient:
 
     def _note_connect_failure(self, err: Exception) -> None:
         """Log a connection problem, but only once it has lasted a while."""
-        now = asyncio.get_event_loop().time()
+        now = asyncio.get_running_loop().time()
         if self._down_since is None:
             self._down_since = now
         down_for = now - self._down_since
@@ -188,7 +205,7 @@ class PurelineProClient:
     def _note_connected(self) -> None:
         """End the current outage; say so if it was logged."""
         if self._down_logged and self._down_since is not None:
-            down_for = asyncio.get_event_loop().time() - self._down_since
+            down_for = asyncio.get_running_loop().time() - self._down_since
             _LOGGER.warning(
                 "Pureline Pro %s reachable again after %d min",
                 self._address, down_for // 60,
@@ -198,7 +215,7 @@ class PurelineProClient:
 
     async def _do_connect(self) -> None:
         """Internal: perform the actual BLE connection."""
-        self._last_connect_attempt = asyncio.get_event_loop().time()
+        self._last_connect_attempt = asyncio.get_running_loop().time()
         from bleak import BleakClient  # lazy — avoids blocking import at module load
 
         ble_device = self._ble_device_factory() if self._ble_device_factory else None
@@ -252,6 +269,11 @@ class PurelineProClient:
 
             if self._closed:
                 raise RuntimeError("Client was closed while connecting")
+        except asyncio.CancelledError:
+            # Whoever cancels this task is stopping the client: close the
+            # link, and do not start a reconnect behind their back.
+            await self._drop_connection(reconnect=False)
+            raise
         except Exception:
             await self._drop_connection()
             raise
@@ -260,20 +282,23 @@ class PurelineProClient:
         self._notification_active = True
         self.fast_count = 0
 
-    async def _drop_connection(self) -> None:
-        """Close a link whose setup failed, and make sure a retry follows."""
+    async def _drop_connection(self, reconnect: bool = True) -> None:
+        """Close a link whose setup failed; by default a retry follows."""
         client = self._client
+        # Detach first: the disconnected callback then sees the link as
+        # already handled and leaves the decision to reconnect to this method.
+        self._client = None
+        self._notification_active = False
         if client is not None:
             try:
                 await client.disconnect()
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("Closing half-open connection failed: %s", err)
-            # The disconnected callback normally cleared this already; do it
-            # here for backends that do not call it.
-            if self._client is client:
-                self._client = None
-        self._notification_active = False
-        self._schedule_reconnect()
+            # is_connected was briefly True: tell the owner it is not any more.
+            if self._on_disconnect_cb:
+                self._on_disconnect_cb()
+        if reconnect:
+            self._schedule_reconnect()
 
     async def disconnect(self) -> None:
         """Stop the polling loop and close the BLE connection.
@@ -281,8 +306,11 @@ class PurelineProClient:
         The client stays closed (no reconnects, connect() refused) until
         start_polling() is called again.
         """
-        # Before anything else: closing the link below fires the disconnected
-        # callback, which would otherwise start a new reconnect task.
+        # Before anything else, and before the first await: closing the link
+        # below fires the disconnected callback, which would otherwise start a
+        # new reconnect task. Home Assistant also relies on it: on unload it
+        # starts this coroutine, lets it run up to its first await and then
+        # cancels the client's tasks, which must find the client closed.
         self._closed = True
         await self.stop_polling()
         client = self._client
@@ -431,7 +459,9 @@ class PurelineProClient:
         self._closed = False
         if self._poll_task and not self._poll_task.done():
             return
-        self._poll_task = asyncio.ensure_future(self._poll_loop())
+        self._poll_task = self._task_factory(
+            self._poll_loop(), f"purelinepro_poll_{self._address}"
+        )
 
 
     async def stop_polling(self) -> None:
@@ -491,7 +521,9 @@ class PurelineProClient:
         if self._closed:
             return
         if self._reconnect_task is None or self._reconnect_task.done():
-            self._reconnect_task = asyncio.ensure_future(self._reconnect())
+            self._reconnect_task = self._task_factory(
+                self._reconnect(), f"purelinepro_reconnect_{self._address}"
+            )
 
     async def _reconnect(self) -> None:
         attempt = 0
@@ -574,7 +606,7 @@ class PurelineProClient:
         """Return whether we're allowed to attempt a connection now."""
         if self._connecting:
             return False
-        now = asyncio.get_event_loop().time()
+        now = asyncio.get_running_loop().time()
         return now - self._last_connect_attempt >= self._connect_cooldown
 
     def _handle_notification(self, data: bytes) -> dict[str, Any]:

@@ -225,3 +225,108 @@ def test_disconnect_clears_a_pending_resync():
             assert not hood.client._resync_needed
 
     run(test)
+
+
+# ---------------------------------------------------------------------------
+# Task ownership and cancellation
+# ---------------------------------------------------------------------------
+
+
+def test_background_tasks_come_from_the_task_factory():
+    async def test():
+        created: list[str] = []
+
+        def factory(coro, name):
+            created.append(name)
+            return asyncio.create_task(coro, name=name)
+
+        client = PurelineProClient(
+            "AA:BB:CC:DD:EE:FF", lambda _state: None, task_factory=factory
+        )
+        await client.start_polling()
+        await asyncio.sleep(0.7)  # poll loop connects (0.5 s settle delay)
+        assert client.is_connected
+        client._client.drop()  # link lost: the reconnect loop starts
+        await asyncio.sleep(0)
+
+        assert created == [
+            "purelinepro_poll_AA:BB:CC:DD:EE:FF",
+            "purelinepro_reconnect_AA:BB:CC:DD:EE:FF",
+        ]
+        await client.disconnect()
+
+    run(test)
+
+
+def test_cancel_during_connect_closes_the_link():
+    async def test():
+        client = PurelineProClient("AA:BB:CC:DD:EE:FF", lambda _state: None)
+        task = asyncio.create_task(client.connect())
+        await asyncio.sleep(0.2)  # link is up, notifications not yet active
+        ble = client._client
+        assert ble.is_connected
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert not ble.is_connected
+        assert client._client is None
+        assert not client.is_connected
+        # Cancelled means stopped: nothing reconnects behind the caller's back.
+        assert client._reconnect_task is None
+
+    run(test)
+
+
+def test_disconnect_closes_the_client_before_its_first_await():
+    """Home Assistant cancels the tasks right after disconnect() first yields."""
+
+    async def test():
+        async with Hood() as hood:
+            await hood.client.start_polling()
+            # Started the way Home Assistant starts an unload callback: the
+            # coroutine runs up to its first real suspension point at once.
+            closing = asyncio.Task(
+                hood.client.disconnect(),
+                loop=asyncio.get_running_loop(),
+                eager_start=True,
+            )
+            assert not closing.done()  # it is waiting for the poll task
+            assert hood.client._closed
+            await closing
+
+    run(test)
+
+
+def test_externally_cancelled_tasks_do_not_come_back():
+    """What Home Assistant does on unload: disconnect() starts, tasks are cancelled."""
+
+    async def test():
+        tasks: list[asyncio.Task] = []
+
+        def factory(coro, name):
+            task = asyncio.create_task(coro, name=name)
+            tasks.append(task)
+            return task
+
+        client = PurelineProClient(
+            "AA:BB:CC:DD:EE:FF", lambda _state: None, task_factory=factory
+        )
+        await client.start_polling()
+        await asyncio.sleep(0.7)
+        ble = client._client
+
+        closing = asyncio.ensure_future(client.disconnect())
+        await asyncio.sleep(0)
+        for task in tasks:
+            task.cancel()
+        await closing
+        await asyncio.sleep(0.3)
+
+        assert all(task.done() for task in tasks)
+        assert len(tasks) == 1  # the poll loop only: no reconnect was started
+        assert not ble.is_connected
+        assert not client.is_connected
+
+    run(test)
