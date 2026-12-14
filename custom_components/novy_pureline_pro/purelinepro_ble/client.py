@@ -14,8 +14,10 @@ from .const import (
     CMD_HOOD_STATUS_403,
     CMD_HOOD_STATUS_404,
     HOOD_STATUS_CMDS,
+    PACKET_400_SIZE,
     RECONNECT_DELAY_S,
     REQUEST_TIMEOUT_S,
+    RESYNC_DRAIN_S,
     UART_RX_CHAR_UUID,
     UART_TX_CHAR_UUID,
 )
@@ -108,6 +110,14 @@ class PurelineProClient:
         # Counts entity commands or status request sent but not yet ACK-ed by the device.
         # so we never overlap commands with cmds or status polls.
         self._response_future: asyncio.Future | None = None
+
+        # Reply stream resynchronisation (see send_command). After a timeout
+        # the late reply may still arrive and would be taken for the reply to
+        # the next command; replies carry no request id.
+        self._resync_needed: bool = False   # send a marker request first
+        self._resync_drain: bool = False    # a 400 timed out: also drain after the marker
+        self._strict_reply: bool = False    # the marker request is waiting
+        self._draining: bool = False        # listening for a second 400 reply
 
         # Serialises all GATT writes — prevents concurrent TX from poll loop
         # and command handlers racing each other and overwhelming the BLE proxy.
@@ -283,6 +293,7 @@ class PurelineProClient:
                 pass
             self._client = None
         self._notification_active = False
+        self._fail_pending_command()
         # The disconnected callback runs while the link closes; make sure it
         # left no reconnect behind.
         if self._reconnect_task and not self._reconnect_task.done():
@@ -301,9 +312,16 @@ class PurelineProClient:
             cmd_id: Command identifier (see ``const`` module).
             *args:  Optional integer arguments.
 
+        After a timeout the next call first sends a status request (400) to
+        resynchronise the reply stream, so that a late reply to the timed-out
+        command is not taken for the reply to the new one.
+
         Raises:
             BleakError: If the BLE write fails.
             RuntimeError: If not connected.
+            TimeoutError: If no reply arrives in time (also when the
+                resynchronising status request gets none).
+            ConnectionError: If the link drops while waiting for the reply.
         """
         if not self.is_connected:
             raise RuntimeError("Not connected — call connect() first")
@@ -320,43 +338,90 @@ class PurelineProClient:
             frame = f"[{cmd_id}]"
 
         async with self._send_command_lock:  # This enforces "at most 1 command"
+            if self._resync_needed:
+                # A reply to an earlier, timed-out command may still arrive.
+                # A status request (400) goes out first as a marker: the hood
+                # answers in order, so whatever comes before its 16-byte reply
+                # is stale and is dropped (see _reply_acceptable).
+                if cmd_id == CMD_HOOD_STATUS:
+                    # This command is itself a usable marker.
+                    return await self._transact(cmd_id, frame, marker=True)
+                await self._transact(CMD_HOOD_STATUS, f"[{CMD_HOOD_STATUS};0]", marker=True)
+            return await self._transact(cmd_id, frame)
+
+    async def _transact(
+        self, cmd_id: int, frame: str, marker: bool = False
+    ) -> dict[str, Any] | None:
+        """Write one frame and wait for its reply. Call with the send lock held.
+
+        Args:
+            marker: This is the status request that resynchronises the reply
+                stream after a timeout; only its own 16-byte reply is accepted.
+        """
+        if self._response_future and not self._response_future.done():
+            # This should never happen because of the lock, but safety first
+            self._response_future.cancel()
+
+        _LOGGER.debug("TX: %s%s", frame, " (resync)" if marker else "")
+        if cmd_id in HOOD_STATUS_CMDS:
+            self._pending_status_cmd = cmd_id
+        self._strict_reply = marker
+
+        # Create a new future for this command
+        loop = asyncio.get_running_loop()
+        self._response_future = loop.create_future()
+
+        try:
+            await self._client.write_gatt_char(UART_RX_CHAR_UUID, frame.encode(), response=False)
+
+            # 200 ms gap between writes — the BLE proxy and device drop the
+            # connection when writes arrive too quickly (observed at RSSI ≈ -80 dBm).
+            await asyncio.sleep(0.2)
+
+            # Wait for notification or timeout
+            response = await asyncio.wait_for(self._response_future, REQUEST_TIMEOUT_S)
+
+        except asyncio.TimeoutError:
+            _LOGGER.debug("TX failed due to timeout for: %s", frame)
+            # Clean up on timeout
             if self._response_future and not self._response_future.done():
-                # This should never happen because of the lock, but safety first
                 self._response_future.cancel()
-
-            _LOGGER.debug("TX: %s", frame)
+            # The reply may still come, and would then be taken for the reply
+            # to the next command: resynchronise before sending that one.
+            self._resync_needed = True
+            if cmd_id == CMD_HOOD_STATUS:
+                self._resync_drain = True
+            raise TimeoutError(
+                f"Command '{frame}' timed out after {REQUEST_TIMEOUT_S}s"
+            ) from None
+        except Exception:
+            _LOGGER.debug("TX failed for: %s", frame)
+            if self._response_future and not self._response_future.done():
+                self._response_future.cancel()
+            raise
+        finally:
             if cmd_id in HOOD_STATUS_CMDS:
-                self._pending_status_cmd = cmd_id
+                self._pending_status_cmd = None
+            self._strict_reply = False
+            future = self._response_future
+            if future and future.done() and not future.cancelled():
+                # Mark a disconnect error as seen when another error won.
+                future.exception()
+            self._response_future = None  # Clean up
 
-            # Create a new future for this command
-            loop = asyncio.get_running_loop()
-            self._response_future = loop.create_future()
-
-            try:
-                await self._client.write_gatt_char(UART_RX_CHAR_UUID, frame.encode(), response=False)
-
-                # 200 ms gap between writes — the BLE proxy and device drop the
-                # connection when writes arrive too quickly (observed at RSSI ≈ -80 dBm).
-                await asyncio.sleep(0.2)
-
-                # Wait for notification or timeout
-                response = await asyncio.wait_for(self._response_future, REQUEST_TIMEOUT_S)
-
-            except asyncio.TimeoutError:
-                _LOGGER.debug("TX failed due to timeout for: %s", frame)
-                # Clean up on timeout
-                if self._response_future and not self._response_future.done():
-                    self._response_future.cancel()
-                raise TimeoutError(f"Command '{frame}' timed out after {REQUEST_TIMEOUT_S}s")
-            except Exception:
-                _LOGGER.debug("TX failed for: %s", frame)
-                if self._response_future and not self._response_future.done():
-                    self._response_future.cancel()
-                raise
-            finally:
-                if cmd_id in HOOD_STATUS_CMDS:
-                    self._pending_status_cmd = None
-                self._response_future = None  # Clean up
+        if marker:
+            self._resync_needed = False
+            if self._resync_drain:
+                # The reply just accepted may have been the late reply to the
+                # timed-out status request; the real one then follows right
+                # behind. Take it in here (see _on_notification) so it does
+                # not end up as the reply to the next command.
+                self._resync_drain = False
+                self._draining = True
+                try:
+                    await asyncio.sleep(RESYNC_DRAIN_S)
+                finally:
+                    self._draining = False
 
         return response
 
@@ -397,16 +462,29 @@ class PurelineProClient:
             return
         _LOGGER.debug("Pureline Pro %s  disconnected", self._address)
         self._client = None
-        # Clear all pending-response flags so any waiting send_command()
-        # calls exit their loop immediately instead of waiting out the deadline.
+        # Clear all pending-response flags and fail the command that is
+        # waiting for a reply, so send_command() returns immediately instead
+        # of waiting out the timeout.
         self._pending_status_cmd = None
         self._notification_active = False
+        self._fail_pending_command()
 
         # Request a full 402/403/404 cycle after the next reconnect so state
         # is refreshed as soon as the connection is restored.
         if self._on_disconnect_cb:
             self._on_disconnect_cb()
         self._schedule_reconnect()
+
+    def _fail_pending_command(self) -> None:
+        """The link is gone: no reply will come, and none is left over."""
+        future = self._response_future
+        if future and not future.done():
+            future.set_exception(
+                ConnectionError("Disconnected while waiting for a reply")
+            )
+        # A new connection starts a fresh reply stream.
+        self._resync_needed = False
+        self._resync_drain = False
 
     def _schedule_reconnect(self) -> None:
         """Start the reconnect task, unless closed or one is already running."""
@@ -438,6 +516,12 @@ class PurelineProClient:
 
     def _on_notification(self, _handle: int, data: bytes) -> None:
         if self._response_future and not self._response_future.done():
+            if not self._reply_acceptable(data):
+                _LOGGER.debug(
+                    "Dropping stale reply (%d bytes, waiting for %s): %s",
+                    len(data), self._pending_status_cmd, data.hex(),
+                )
+                return
             # You might want to decode/parse the data here
             try:
                 response = self._handle_notification(data)
@@ -450,9 +534,41 @@ class PurelineProClient:
                 # raise inside the BLE notification handler.
                 if not self._response_future.done():
                     self._response_future.set_exception(e)
+        elif self._draining and self._is_status_400(data):
+            # Second 400 reply after a resync: this is the current state, the
+            # one accepted before it was the late reply.
+            state = self._parse_400(data)
+            if state:
+                self._on_state_update(state)
         else:
             # Unexpected notification (or previous one timed out)
             _LOGGER.debug("Unexpected notification: %s", data.hex())
+
+    @staticmethod
+    def _is_ack(data: bytes) -> bool:
+        return data.startswith(b"[") and data.endswith(b"]")
+
+    @classmethod
+    def _is_status_400(cls, data: bytes) -> bool:
+        return len(data) == PACKET_400_SIZE and not cls._is_ack(data)
+
+    def _reply_acceptable(self, data: bytes) -> bool:
+        """Return False for a packet that cannot be the awaited reply.
+
+        Only status requests are checked; any reply is taken for the other
+        commands. The 400 reply is 16 bytes and the 402/403/404 replies are
+        longer, so a reply of the other kind belongs to an earlier request.
+        While the resync marker is waiting, nothing but its own 16-byte reply
+        is accepted, ACKs included.
+        """
+        pending = self._pending_status_cmd
+        if pending is None:
+            return True
+        if self._is_ack(data):
+            return not self._strict_reply
+        if pending == CMD_HOOD_STATUS:
+            return len(data) == PACKET_400_SIZE
+        return len(data) != PACKET_400_SIZE
 
     def can_attempt_connect(self) -> bool:
         """Return whether we're allowed to attempt a connection now."""
@@ -471,7 +587,7 @@ class PurelineProClient:
         """
 
         # ACK strings arrive as ASCII, e.g. ``[1;1;1]`` (one value per command).
-        if data.startswith(b"[") and data.endswith(b"]"):
+        if self._is_ack(data):
             content = data[1:-1].decode(errors="replace")
             _LOGGER.debug("ACK: [%s]", content)
             return {"type": "ack", "raw": content}
@@ -502,7 +618,7 @@ class PurelineProClient:
                 _LOGGER.debug("Packet404 parse failed for %d-byte payload: %s", size, data.hex())
 
         else:
-            _LOGGER.error("Unhandled notification: %d bytes, pending_cmd=%s, data=%s", size, self._pending_status_cmd, data.hex())
+            _LOGGER.debug("Unhandled notification: %d bytes, pending_cmd=%s, data=%s", size, self._pending_status_cmd, data.hex())
 
         if state:
             self._on_state_update(state)

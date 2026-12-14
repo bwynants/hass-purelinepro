@@ -43,4 +43,9 @@ COLOR_TEMP_KELVIN_WARM = 2700  # raw = 255 (warmest / amber)
 
 # Connection settings
 REQUEST_TIMEOUT_S = 8   # skip non-responding extended status quickly
+# After a timed-out status request (400), how long to keep listening once the
+# resync request has been answered: a late reply to the timed-out request and
+# the reply to the resync request look the same, and the second one, if any,
+# follows right behind the first.
+RESYNC_DRAIN_S = 0.5
 RECONNECT_DELAY_S = 5
