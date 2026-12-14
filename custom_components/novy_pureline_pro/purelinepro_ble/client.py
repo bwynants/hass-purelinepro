@@ -91,6 +91,12 @@ class PurelineProClient:
         # coordinator BT-advertisement callback racing each other).
         self._connecting: bool = False
 
+        # Set by disconnect(): the link is being taken down on purpose, so the
+        # disconnected callback must not reconnect and a connect attempt that
+        # is still in flight must give its connection back. start_polling()
+        # clears it again.
+        self._closed: bool = False
+
         # Tracks which extended-status command (402/403/404) is in-flight so
         # _handle_notification can disambiguate Packet402 vs Packet404 (both
         # happen to be 20 bytes).
@@ -127,6 +133,8 @@ class PurelineProClient:
         re-raised; callers log it at debug level only.
         """
         _LOGGER.debug("connect() Pureline Pro")
+        if self._closed:
+            raise RuntimeError("Client is closed — call start_polling() to reopen")
         if self.is_connected:
             _LOGGER.debug("connect() called but already connected — skipping")
             return
@@ -216,24 +224,70 @@ class PurelineProClient:
             )
             await self._client.connect()
 
-        # Small settle delay: ESPHome BT proxies occasionally drop the link if
-        # GATT operations start too quickly after the connection is established.
-        await asyncio.sleep(0.5)
+        # The link is up but not usable until the notification subscription
+        # is active. If anything fails from here on, drop the link again:
+        # a connected client without notifications would make connect() return
+        # early ("already connected") while send_command() waits forever.
+        try:
+            if self._closed:
+                raise RuntimeError("Client was closed while connecting")
 
-        await self._client.start_notify(UART_TX_CHAR_UUID, self._on_notification)
+            # Small settle delay: ESPHome BT proxies occasionally drop the link if
+            # GATT operations start too quickly after the connection is established.
+            await asyncio.sleep(0.5)
+
+            if self._client is None:
+                raise RuntimeError("Disconnected before the notification subscription")
+            await self._client.start_notify(UART_TX_CHAR_UUID, self._on_notification)
+
+            if self._closed:
+                raise RuntimeError("Client was closed while connecting")
+        except Exception:
+            await self._drop_connection()
+            raise
+
         _LOGGER.debug("Connected to Pureline Pro %s", self._address)
         self._notification_active = True
         self.fast_count = 0
 
-    async def disconnect(self) -> None:
-        """Stop the polling loop and close the BLE connection."""
-        await self.stop_polling()
-        if self._client:
+    async def _drop_connection(self) -> None:
+        """Close a link whose setup failed, and make sure a retry follows."""
+        client = self._client
+        if client is not None:
             try:
-                await self._client.disconnect()
+                await client.disconnect()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Closing half-open connection failed: %s", err)
+            # The disconnected callback normally cleared this already; do it
+            # here for backends that do not call it.
+            if self._client is client:
+                self._client = None
+        self._notification_active = False
+        self._schedule_reconnect()
+
+    async def disconnect(self) -> None:
+        """Stop the polling loop and close the BLE connection.
+
+        The client stays closed (no reconnects, connect() refused) until
+        start_polling() is called again.
+        """
+        # Before anything else: closing the link below fires the disconnected
+        # callback, which would otherwise start a new reconnect task.
+        self._closed = True
+        await self.stop_polling()
+        client = self._client
+        if client:
+            try:
+                await client.disconnect()
             except Exception:
                 pass
             self._client = None
+        self._notification_active = False
+        # The disconnected callback runs while the link closes; make sure it
+        # left no reconnect behind.
+        if self._reconnect_task and not self._reconnect_task.done():
+            self._reconnect_task.cancel()
+        self._reconnect_task = None
 
     async def send_command(self, cmd_id: int, *args: int) -> dict[str, Any] | None:
         """Send an ASCII command frame: ``[cmd_id;arg1;arg2...]``
@@ -309,6 +363,7 @@ class PurelineProClient:
 
     async def start_polling(self) -> None:
         """Start the background polling loop (connects if not already connected)."""
+        self._closed = False
         if self._poll_task and not self._poll_task.done():
             return
         self._poll_task = asyncio.ensure_future(self._poll_loop())
@@ -351,7 +406,12 @@ class PurelineProClient:
         # is refreshed as soon as the connection is restored.
         if self._on_disconnect_cb:
             self._on_disconnect_cb()
-        # Ensure only one reconnect task is running at a time
+        self._schedule_reconnect()
+
+    def _schedule_reconnect(self) -> None:
+        """Start the reconnect task, unless closed or one is already running."""
+        if self._closed:
+            return
         if self._reconnect_task is None or self._reconnect_task.done():
             self._reconnect_task = asyncio.ensure_future(self._reconnect())
 
@@ -361,7 +421,7 @@ class PurelineProClient:
             await asyncio.sleep(RECONNECT_DELAY_S * (1.5 ** attempt))  # 8s → 12s → 18s...
             attempt = min(attempt + 1, 6)  # cap backoff
 
-            if self.is_connected:
+            if self.is_connected or self._closed:
                 return
 
             try:

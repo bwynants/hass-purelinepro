@@ -322,5 +322,9 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _on_disconnect(self) -> None:
         _LOGGER.debug("Pureline Pro %s disconnected", self._address)
+        # No status packet arrives while the link is down, so nothing else
+        # would make the entities write their state: tell them now, so they
+        # turn unavailable instead of showing the last known state.
+        self.async_update_listeners()
         # PurelineProClient handles automatic reconnect; _on_bt_advertisement
         # will re-seed _ble_device when the hood starts advertising again.
