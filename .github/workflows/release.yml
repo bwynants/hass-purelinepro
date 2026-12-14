@@ -4,6 +4,7 @@ name: Release
 # - push a tag `vX.Y.Z` (it must match "version" in manifest.json), or
 # - run this workflow by hand: it tags the chosen commit with the manifest
 #   version and releases that.
+# A version ending in aN, bN or rcN is published as a pre-release either way.
 on:
   push:
     tags:
@@ -48,8 +49,15 @@ jobs:
             echo "::error::Tag ${tag} already exists: bump the version in manifest.json first"
             exit 1
           fi
+          # An alpha, beta or release-candidate version (1.4.0b3, 2.0.0rc1)
+          # is always a pre-release, also when released by pushing a tag.
+          prerelease=false
+          if [[ "${version}" =~ (a|b|rc)[0-9]+$ ]] || [ "${{ inputs.prerelease }}" = "true" ]; then
+            prerelease=true
+          fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v5
         with:
@@ -73,6 +81,6 @@ jobs:
       - name: Create GitHub release
         run: |
           args=(--title "${{ steps.version.outputs.tag }}" --generate-notes --verify-tag)
-          if [ "${{ inputs.prerelease }}" = "true" ]; then args+=(--prerelease); fi
+          if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then args+=(--prerelease); fi
           gh release create "${{ steps.version.outputs.tag }}" \
             novy_pureline_pro.zip "${args[@]}"
