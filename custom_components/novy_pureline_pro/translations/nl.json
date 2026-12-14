@@ -103,5 +103,25 @@
         "name": "Vetfilter reinigen"
       }
     }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "Geen Novy Pureline Pro met config entry id {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "Novy Pureline Pro {entry_id} is niet geladen."
+    },
+    "no_entry_loaded": {
+      "message": "Er is geen Novy Pureline Pro geladen."
+    },
+    "multiple_entries": {
+      "message": "Er zijn meerdere dampkappen geconfigureerd; geef config_entry_id op."
+    },
+    "send_command_failed": {
+      "message": "Commando {command} kon niet worden verzonden: {error}"
+    },
+    "not_connected": {
+      "message": "De dampkap is niet verbonden."
+    }
   }
 }

@@ -103,5 +103,25 @@
         "name": "Clean Grease Filter"
       }
     }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "No Novy Pureline Pro with config entry id {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "Novy Pureline Pro {entry_id} is not loaded."
+    },
+    "no_entry_loaded": {
+      "message": "No Novy Pureline Pro is loaded."
+    },
+    "multiple_entries": {
+      "message": "Several hoods are configured; specify config_entry_id."
+    },
+    "send_command_failed": {
+      "message": "Command {command} could not be sent: {error}"
+    },
+    "not_connected": {
+      "message": "The hood is not connected."
+    }
   }
 }

@@ -7,7 +7,11 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, PLATFORMS
-from .coordinator import PurelineProConfigEntry, PurelineProCoordinator
+from .coordinator import (
+    PurelineProConfigEntry,
+    PurelineProCoordinator,
+    auto_off_store,
+)
 from .services import async_setup_services
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -34,3 +38,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: PurelineProConfigEntry)
     if unload_ok:
         await entry.runtime_data.disconnect()
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: PurelineProConfigEntry) -> None:
+    """Delete the stored Delayed Off countdown together with the entry."""
+    await auto_off_store(hass, entry.entry_id).async_remove()

@@ -143,6 +143,9 @@
     },
     "send_command_failed": {
       "message": "Command {command} could not be sent: {error}"
+    },
+    "not_connected": {
+      "message": "The hood is not connected."
     }
   }
 }

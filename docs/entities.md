@@ -46,6 +46,8 @@ The countdown is cancelled, and the fan keeps running, when:
 - the fan is switched off another way;
 - the hood's own stop timer becomes active.
 
+The countdown survives a reload of the integration and a restart of Home Assistant. If the hood cannot be reached when the countdown expires, switching off is retried for up to an hour; after that the fan is left as it is and a warning is logged.
+
 The hood's own firmware also switches the light to the ambi preset at that moment. In Home Assistant that is optional: see [Options](configuration.md#options).
 
 ## Sensors

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.bluetooth import (
@@ -18,9 +20,11 @@ from homeassistant.components.bluetooth import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import CMD_HOOD_STATUS, CMD_FAN_STATE, CONF_ADDRESS, DOMAIN
+from .purelinepro_ble.const import HOOD_STATUS_CMDS
 
 if TYPE_CHECKING:
     from .purelinepro_ble import PurelineProClient
@@ -28,6 +32,18 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 type PurelineProConfigEntry = ConfigEntry["PurelineProCoordinator"]
+
+# Delayed Off: seconds between attempts to switch the fan off once the
+# countdown has expired, and how long after the deadline to keep trying.
+# Past that the fan is left alone: switching it off hours later would hit
+# whoever is cooking by then.
+AUTO_OFF_RETRY_S = 10
+AUTO_OFF_GIVE_UP_S = 3600
+
+
+def auto_off_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+    """Storage of the Delayed Off deadline of one config entry."""
+    return Store(hass, 1, f"{DOMAIN}.{entry_id}.auto_off")
 
 
 class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -72,6 +88,12 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # buttons, app or HA), so the countdown is dropped instead of
         # switching the fan off under their hands.
         self._auto_off_speed: int | None = None
+        # Wall-clock time (time.time()) the countdown ends; None when no
+        # countdown is running. Stored on disk so it survives a restart.
+        self._auto_off_deadline: float | None = None
+        # True while the countdown itself switches the fan off.
+        self._auto_off_switching: bool = False
+        self._auto_off_store = auto_off_store(hass, entry.entry_id)
 
     # ------------------------------------------------------------------
     # DataUpdateCoordinator hooks
@@ -130,6 +152,8 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.config_entry.async_on_unload(cancel)
         
+        await self._async_restore_auto_off()
+
         # Start the polling loop (connects as soon as BLEDevice becomes available)
         await self._client.start_polling()
 
@@ -205,22 +229,62 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self._client.is_connected
 
     async def disconnect(self) -> None:
-        """Disconnect BLE and cancel any pending software auto-off countdown."""
-        self._cancel_auto_off("disconnect")
+        """Disconnect BLE and stop the software auto-off countdown task.
+
+        The stored deadline is kept: the countdown resumes when the entry is
+        set up again (reload, restart of Home Assistant).
+        """
+        self._stop_auto_off_task()
         await self._client.disconnect()
 
-    async def send_command(self, cmd_id: int, *args: int) -> None:
-        """Forward a command to the hood via the BLE client."""
+    async def send_command(
+        self, cmd_id: int, *args: int, reply_optional: bool = False
+    ) -> None:
+        """Forward an entity command to the hood; raise when it fails.
+
+        A failure reaches the caller as a HomeAssistantError, so the UI and
+        automations see that the hood did not get the command.
+
+        A failed status request (400/402/403/404) is the exception: entities
+        send one after their command only to update faster, and the poll loop
+        asks again within seconds. It is logged at debug level only.
+
+        Args:
+            reply_optional: The hood may not answer this command; a missing
+                reply is then not an error.
+        """
+        if cmd_id in HOOD_STATUS_CMDS:
+            try:
+                await self._client.send_command(cmd_id, *args)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Status request %d failed: %s", cmd_id, err)
+            return
+        if not self._client.is_connected:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="not_connected"
+            )
         try:
             await self._client.send_command(cmd_id, *args)
+        except TimeoutError as err:
+            if not reply_optional:
+                raise self._command_error(cmd_id, err) from err
+            _LOGGER.debug("No reply to command %d (none required)", cmd_id)
         except Exception as err:
-            _LOGGER.error("send_command(%d) failed: %s", cmd_id, err)
+            raise self._command_error(cmd_id, err) from err
+
+    @staticmethod
+    def _command_error(cmd_id: int, err: Exception) -> HomeAssistantError:
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="send_command_failed",
+            translation_placeholders={"command": str(cmd_id), "error": str(err)},
+        )
 
     async def async_send_raw_command(self, cmd_id: int, *args: int) -> dict[str, Any] | None:
         """Forward a command, return the hood's reply, raise on failure.
 
-        Used by the ``send_command`` service, where the caller must see why a
-        frame was not delivered instead of only finding it in the log.
+        Used by the ``send_command`` service, which hands the reply back to
+        its caller and also reports a failed status request.
         """
         try:
             return await self._client.send_command(cmd_id, *args)
@@ -244,19 +308,24 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # been turned off by other means, or if the fan speed was raised
         # above the countdown speed: whoever did that (hood buttons, app, HA)
         # wants the hood running, the countdown must not switch it off.
-        if self._auto_off_task and not self._auto_off_task.done():
+        if (
+            self._auto_off_task
+            and not self._auto_off_task.done()
+            and not self._auto_off_switching
+        ):
             device_timer_active = state.get("stopping") and state.get("timer_seconds", 0) > 0
             fan_is_off = state.get("fan_state") is False
             # A real increase versus the last known speed is required: the
             # first status packet after the Delayed Off button may still
             # carry the pre-countdown (higher) speed, and that must not
-            # cancel the countdown it belongs to.
+            # cancel the countdown it belongs to. Without a last known speed
+            # (first packet of a countdown restored after a restart) any
+            # speed above the countdown speed means it was raised meanwhile.
             new_speed = state.get("fan_speed")
             speed_raised = (
                 new_speed is not None
-                and previous_speed is not None
                 and self._auto_off_speed is not None
-                and new_speed > previous_speed
+                and (previous_speed is None or new_speed > previous_speed)
                 and new_speed > self._auto_off_speed
             )
             if device_timer_active or fan_is_off or speed_raised:
@@ -269,9 +338,11 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def start_auto_off(self, duration_seconds: int, speed: int | None = None) -> None:
         """Start (or restart) the software delayed-off countdown.
 
-        Runs a background task that ticks down every second, updates
-        ``coordinator.data["auto_off_seconds"]`` so the Off Timer sensor
-        shows the remaining time, and turns the fan off when it expires.
+        Runs a background task that updates
+        ``coordinator.data["auto_off_seconds"]`` every second so the Off Timer
+        sensor shows the remaining time, and turns the fan off when it expires.
+        The deadline is stored on disk, so the countdown survives a reload of
+        the entry and a restart of Home Assistant.
 
         Args:
             duration_seconds: Countdown length (300 s normally, 1800 s in
@@ -281,44 +352,136 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 keeps the old behaviour: only fan-off or the device timer
                 cancel it.
         """
-        if self._auto_off_task and not self._auto_off_task.done():
-            self._auto_off_task.cancel()
+        self._stop_auto_off_task()
         self._auto_off_speed = speed
-        self._auto_off_task = self.hass.async_create_task(
-            self._auto_off_countdown(duration_seconds),
+        self._auto_off_deadline = time.time() + duration_seconds
+        self._save_auto_off()
+        self._start_auto_off_task()
+
+    def _start_auto_off_task(self) -> None:
+        """Run the countdown as a task that ends with the config entry."""
+        self._auto_off_task = self.config_entry.async_create_background_task(
+            self.hass,
+            self._auto_off_run(),
             name=f"purelinepro_auto_off_{self._address}",
         )
 
-    def _cancel_auto_off(self, reason: str) -> None:
-        """Drop a running software countdown, if any, without touching the fan."""
+    def _stop_auto_off_task(self) -> None:
+        """Stop the countdown task; the stored deadline is left alone."""
         if self._auto_off_task and not self._auto_off_task.done():
-            _LOGGER.debug("Auto-off cancelled (%s)", reason)
             self._auto_off_task.cancel()
         self._auto_off_task = None
+
+    def _cancel_auto_off(self, reason: str) -> None:
+        """Drop a running software countdown, if any, without touching the fan."""
+        if self._auto_off_deadline is not None:
+            _LOGGER.debug("Auto-off cancelled (%s)", reason)
+        self._stop_auto_off_task()
+        self._clear_auto_off()
+
+    def _clear_auto_off(self) -> None:
+        """Forget the countdown, in memory and on disk."""
+        self._auto_off_deadline = None
         self._auto_off_speed = None
+        self._save_auto_off()
         self.data["auto_off_seconds"] = 0
 
-    async def _auto_off_countdown(self, duration_seconds: int) -> None:
-        """Countdown coroutine: ticks every second and turns the fan off at 0."""
-        remaining = duration_seconds
+    def _save_auto_off(self) -> None:
+        self._auto_off_store.async_delay_save(self._auto_off_store_data, 1)
+
+    def _auto_off_store_data(self) -> dict[str, Any]:
+        if self._auto_off_deadline is None:
+            return {}
+        return {"deadline": self._auto_off_deadline, "speed": self._auto_off_speed}
+
+    async def _async_restore_auto_off(self) -> None:
+        """Pick up a countdown that was running when the entry was unloaded."""
+        stored = await self._auto_off_store.async_load()
+        if not stored or stored.get("deadline") is None:
+            return
+        deadline = float(stored["deadline"])
+        if time.time() >= deadline + AUTO_OFF_GIVE_UP_S:
+            _LOGGER.warning(
+                "Delayed Off of %s expired more than %d min ago while Home "
+                "Assistant was not running; the fan is left as it is",
+                self._address, AUTO_OFF_GIVE_UP_S // 60,
+            )
+            self._save_auto_off()  # deadline is None: clears the stored one
+            return
+        self._auto_off_deadline = deadline
+        self._auto_off_speed = stored.get("speed")
+        _LOGGER.debug(
+            "Restored Delayed Off countdown, %d s left",
+            max(0, deadline - time.time()),
+        )
+        self._start_auto_off_task()
+
+    async def _auto_off_run(self) -> None:
+        """Count down to the deadline, then switch the fan off.
+
+        Switching off is retried until the hood confirms it: the BLE link
+        drops regularly, and a single lost command would leave the fan
+        running for good.
+        """
+        deadline = self._auto_off_deadline
+        if deadline is None:
+            return
+        while (remaining := deadline - time.time()) > 0:
+            self.data["auto_off_seconds"] = math.ceil(remaining)
+            self.async_set_updated_data(self.data)
+            await asyncio.sleep(min(1, remaining))
+        self.data["auto_off_seconds"] = 0
+        self.async_set_updated_data(self.data)
+
+        _LOGGER.info("Auto-off timer expired — turning fan off")
+        while not await self._auto_off_switch_off():
+            if time.time() >= deadline + AUTO_OFF_GIVE_UP_S:
+                _LOGGER.warning(
+                    "Delayed Off of %s: the fan could not be switched off "
+                    "within %d min after the countdown, giving up",
+                    self._address, AUTO_OFF_GIVE_UP_S // 60,
+                )
+                break
+            await asyncio.sleep(AUTO_OFF_RETRY_S)
+        self._auto_off_task = None
+        self._clear_auto_off()
+        self.async_set_updated_data(self.data)
+
+    async def _auto_off_switch_off(self) -> bool:
+        """Switch the fan off; return True when nothing is left to do."""
+        if not self._client.is_connected:
+            return False
         try:
-            while remaining > 0:
-                self.data["auto_off_seconds"] = remaining
-                self.async_set_updated_data(self.data)
-                await asyncio.sleep(1)
-                remaining -= 1
-            # Countdown finished — turn fan off
-            _LOGGER.info("Auto-off timer expired — turning fan off")
-            self.data["auto_off_seconds"] = 0
-            self.async_set_updated_data(self.data)
-            self._auto_off_speed = None
-            await self.send_command(CMD_FAN_STATE, 1, 0)
-            await self.send_command(CMD_HOOD_STATUS, 0)
-        except asyncio.CancelledError:
-            self._auto_off_speed = None
-            self.data["auto_off_seconds"] = 0
-            self.async_set_updated_data(self.data)
-            raise
+            # Fresh state first: the link may have been down (or Home
+            # Assistant restarted) since the last status packet. This runs
+            # through _on_state_update, which cancels the countdown, and with
+            # it this task, when the fan is off or was turned up.
+            await self._client.send_command(CMD_HOOD_STATUS, 0)
+            if self._auto_off_deadline is None:
+                return True  # cancelled by that status packet
+            if not self.data.get("fan_state"):
+                return True
+            speed = self.data.get("fan_speed")
+            if (
+                self._auto_off_speed is not None
+                and speed is not None
+                and speed > self._auto_off_speed
+            ):
+                _LOGGER.debug(
+                    "Auto-off skipped: fan at %s, above countdown speed %s",
+                    speed, self._auto_off_speed,
+                )
+                return True
+            # Our own fan-off must not count as "switched off by other means".
+            self._auto_off_switching = True
+            await self._client.send_command(CMD_FAN_STATE, 1, 0)
+            await self._client.send_command(CMD_HOOD_STATUS, 0)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Auto-off: switching the fan off failed, retrying: %s", err)
+            return False
+        finally:
+            self._auto_off_switching = False
+        return self.data.get("fan_state") is False
 
     def _on_disconnect(self) -> None:
         _LOGGER.debug("Pureline Pro %s disconnected", self._address)

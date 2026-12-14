@@ -195,4 +195,4 @@ class ResetGreaseButton(_BaseButton):
 
     async def async_press(self) -> None:
         # No ACK expected for this command; C++ sends {0}: [23;0]
-        await self.coordinator.send_command(CMD_RESET_GREASE, 0)
+        await self.coordinator.send_command(CMD_RESET_GREASE, 0, reply_optional=True)
