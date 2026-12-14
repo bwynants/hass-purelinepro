@@ -102,6 +102,11 @@ class PurelineProClient:
         # (None while connected), and whether that outage has been logged.
         self._down_since: float | None = None
         self._down_logged: bool = False
+        # The same for a hood that is connected but does not answer the
+        # status poll: loop time of the first failed poll, and whether the
+        # problem has been logged.
+        self._poll_failing_since: float | None = None
+        self._poll_failure_logged: bool = False
         self._connect_cooldown = 8.0   # seconds
 
         self.fast_count : int = 0
@@ -762,6 +767,9 @@ class PurelineProClient:
             if not self.is_connected:
                 # Disconnected — reconnect is handled by _on_bleak_disconnected /
                 # _reconnect() / _on_bt_advertisement.  Just wait here.
+                # From here on it is a connection problem, logged as such.
+                self._poll_failing_since = None
+                self._poll_failure_logged = False
                 await asyncio.sleep(1)
                 continue
 
@@ -770,7 +778,8 @@ class PurelineProClient:
                     await self._run_extra_status_cycle()
                 else:
                     await self.send_command(CMD_HOOD_STATUS, 0)
-                
+                    self._note_poll_ok()
+
                 self.fast_count += 1
                 if self.fast_count >= _STATUS_CYCLE_INTERVAL:
                     self.fast_count = 0
@@ -778,5 +787,40 @@ class PurelineProClient:
             except asyncio.CancelledError:
                 raise
             except Exception as err:
-                _LOGGER.warning("Poll error: %s", err)
+                self._note_poll_failure(err)
             await asyncio.sleep(_STATUS_CYCLE_SLEEP)
+
+    def _note_poll_failure(self, err: Exception) -> None:
+        """Log a failed status poll, but only once polling keeps failing.
+
+        A single timeout or a poll cut off by a dropped link is routine and
+        goes to the debug log, like short connection outages. A warning is
+        logged once when the hood stays connected without answering.
+        """
+        now = asyncio.get_running_loop().time()
+        if self._poll_failing_since is None:
+            self._poll_failing_since = now
+        failing_for = now - self._poll_failing_since
+        if (
+            not self._poll_failure_logged
+            and failing_for >= CONNECTION_PROBLEM_LOG_DELAY_S
+        ):
+            self._poll_failure_logged = True
+            _LOGGER.warning(
+                "Pureline Pro %s connected but not answering status requests "
+                "for %d min, still trying: %s",
+                self._address, failing_for // 60, err,
+            )
+        else:
+            _LOGGER.debug("Poll error: %s", err)
+
+    def _note_poll_ok(self) -> None:
+        """A status poll was answered; say so if the problem was logged."""
+        if self._poll_failure_logged and self._poll_failing_since is not None:
+            failing_for = asyncio.get_running_loop().time() - self._poll_failing_since
+            _LOGGER.warning(
+                "Pureline Pro %s answers status requests again after %d min",
+                self._address, failing_for // 60,
+            )
+        self._poll_failing_since = None
+        self._poll_failure_logged = False

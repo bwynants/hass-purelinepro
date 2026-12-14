@@ -330,3 +330,54 @@ def test_externally_cancelled_tasks_do_not_come_back():
         assert not client.is_connected
 
     run(test)
+
+
+# ---------------------------------------------------------------------------
+# Logging of failed status polls
+# ---------------------------------------------------------------------------
+
+
+def test_failed_polls_are_logged_once_they_last(monkeypatch, caplog):
+    monkeypatch.setattr(client_mod, "_STATUS_CYCLE_SLEEP", 0.05)
+    monkeypatch.setattr(client_mod, "REQUEST_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(client_mod, "RESYNC_DRAIN_S", 0.05)
+    monkeypatch.setattr(client_mod, "CONNECTION_PROBLEM_LOG_DELAY_S", 1.0)
+    # Only the first poll is the long 400/402/403/404 cycle (about 2 s here,
+    # its failures are not counted); every later one is a single 400 request.
+    monkeypatch.setattr(client_mod, "_STATUS_CYCLE_INTERVAL", 1000)
+
+    def warnings():
+        return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+    async def test():
+        async with Hood() as hood:
+            await hood.client.start_polling()
+
+            # The hood answers nothing. Early failures are debug only.
+            await asyncio.sleep(2.6)
+            assert warnings() == []
+            assert any(
+                r.levelname == "DEBUG" and r.getMessage().startswith("Poll error")
+                for r in caplog.records
+            )
+
+            # Still silent after the delay: one warning, not one per poll.
+            await asyncio.sleep(1.9)
+            assert len(warnings()) == 1
+            assert "not answering status requests" in warnings()[0]
+
+            # The hood answers again: one line to say so.
+            original_write = hood.ble.write_gatt_char
+
+            async def answering_write(uuid, data, response=False):
+                await original_write(uuid, data, response)
+                if data.startswith(b"[400"):
+                    hood.notify_in(0.01, packet_400(fan_speed=40))
+
+            hood.ble.write_gatt_char = answering_write
+            await asyncio.sleep(1.0)
+            assert len(warnings()) == 2
+            assert "answers status requests again" in warnings()[1]
+
+    with caplog.at_level("DEBUG", logger=client_mod.__name__):
+        run(test)
