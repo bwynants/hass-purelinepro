@@ -26,10 +26,9 @@
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/bwynants/hass-purelinepro/issues",
-  "loggers": [
-    "novy_pureline_pro",
-    "purelinepro_ble"
+  "requirements": [
+    "bleak>=0.22.2",
+    "bleak-retry-connector>=3.5.0"
   ],
-  "requirements": [],
   "version": "1.4.0b1"
 }
