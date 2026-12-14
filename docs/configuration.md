@@ -12,13 +12,13 @@
 
 If the hood is advertising and Home Assistant's Bluetooth integration can see it, a discovery notification appears in **Settings → Devices & Services**. Click **Configure** and confirm.
 
-The hood is recognised by the Nordic UART service UUID or by one of the advertised names `Pureline`, `Pureline Pro` or `PurelinePro`.
+A Pureline Pro is recognised by its advertised name, which starts with `Pureline`. A Novy Cloud is recognised by the name `Clou` together with the service UUID `8ec90001-f315-4f60-9fb8-838830daea50`. A hood that advertises something else is not discovered automatically; add it through the manual setup below.
 
 ### Manual setup
 
 1. Go to **Settings → Devices & Services → Add Integration**.
 2. Search for **Novy Pureline Pro**.
-3. If the hood is in Home Assistant's Bluetooth cache, select it from the list. Otherwise select **Enter MAC address manually…** and type the hood's Bluetooth MAC address (`AA:BB:CC:DD:EE:FF`).
+3. If the hood is in Home Assistant's Bluetooth cache, select it from the list. The list also shows other nearby devices that offer the same Bluetooth serial service, so check the name. Otherwise select **Enter MAC address manually…** and type the hood's Bluetooth MAC address (`AA:BB:CC:DD:EE:FF`).
 
 The config entry is keyed by the Bluetooth address; a second entry for the same address is rejected.
 

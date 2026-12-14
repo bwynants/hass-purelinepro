@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import logging
 from typing import Any
 
 import voluptuous as vol
@@ -33,8 +32,6 @@ from .const import (
     UART_SERVICE_UUID,
 )
 
-_LOGGER = logging.getLogger(__name__)
-
 # Sentinel value used in the device-picker to route to manual MAC entry.
 # It is also the translation key of that option (selector.device.options in
 # the translation files), so it has to be a valid key: lower case, no leading
@@ -46,18 +43,32 @@ def _is_valid_mac(address: str) -> bool:
     return bool(re.match(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", address))
 
 
-def _is_pureline_device(info: BluetoothServiceInfoBleak) -> bool:
-    """Return True if the advertisement looks like a Novy Pureline Pro.
+# The Novy Cloud hood advertises the truncated name "Clou" together with this
+# Nordic buttonless-DFU service UUID, not a "Pureline…" name.  The name alone
+# is too short to be proof, so both are required.  manifest.json has the same
+# pair as a discovery matcher.
+_CLOUD_NAME_PREFIX = "clou"
+_CLOUD_SERVICE_UUID = "8ec90001-f315-4f60-9fb8-838830daea50"
 
-    Checks both the Nordic UART Service UUID (when forwarded by the BT adapter)
-    and the device local name (the primary signal from ESPHome BT proxies which
-    may not forward full service UUID lists).
+
+def _is_pureline_device(info: BluetoothServiceInfoBleak) -> bool:
+    """Return True if the advertisement is from a supported Novy hood.
+
+    A Pureline Pro is recognised by its advertised name, a Novy Cloud by its
+    name plus its DFU service UUID.  The Nordic UART Service UUID is not
+    proof: many unrelated BLE devices offer that service.
     """
-    if UART_SERVICE_UUID.lower() in [s.lower() for s in info.service_uuids]:
-        return True
     name = (info.name or "").lower()
-    _LOGGER.debug("name %s at %s", name, info.address)
-    return name.startswith("pureline")
+    if name.startswith("pureline"):
+        return True
+    return name.startswith(_CLOUD_NAME_PREFIX) and _CLOUD_SERVICE_UUID in (
+        s.lower() for s in info.service_uuids
+    )
+
+
+def _has_uart_service(info: BluetoothServiceInfoBleak) -> bool:
+    """Return True if the device advertises the Nordic UART Service."""
+    return UART_SERVICE_UUID.lower() in (s.lower() for s in info.service_uuids)
 
 
 def _device_label(info: BluetoothServiceInfoBleak) -> str:
@@ -70,7 +81,7 @@ class PurelineProConfigFlow(ConfigFlow, domain="novy_pureline_pro"):
     """Handle a config flow for Novy Pureline Pro.
 
     Discovery path (automatic):
-        HA detects the Nordic UART Service UUID → async_step_bluetooth
+        HA sees a hood's advertisement (see manifest.json) → async_step_bluetooth
         → async_step_bluetooth_confirm → entry created.
 
     Manual path (user clicks "Add integration"):
@@ -98,8 +109,7 @@ class PurelineProConfigFlow(ConfigFlow, domain="novy_pureline_pro"):
         self, discovery_info: BluetoothServiceInfoBleak
     ) -> ConfigFlowResult:
         """Called by HA when a matching device is seen in BLE advertisements."""
-        # Extra guard: local_name matchers in manifest.json could theoretically
-        # match unrelated devices — verify it's actually a Pureline Pro.
+        # Extra guard on top of the name matcher in manifest.json.
         if not _is_pureline_device(discovery_info):
             return self.async_abort(reason="not_supported")
 
@@ -157,7 +167,10 @@ class PurelineProConfigFlow(ConfigFlow, domain="novy_pureline_pro"):
         candidates: dict[str, str] = {
             info.address: _device_label(info)
             for info in async_discovered_service_info(self.hass, connectable=True)
-            if _is_pureline_device(info)
+            # Wider than automatic discovery: the user picks, and the label
+            # shows the advertised name, so a hood advertising another name
+            # can still be chosen here.
+            if (_is_pureline_device(info) or _has_uart_service(info))
             and info.address not in already_configured
         }
 

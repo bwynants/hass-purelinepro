@@ -3,16 +3,11 @@
   "name": "Novy Pureline Pro",
   "bluetooth": [
     {
-      "service_uuid": "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+      "local_name": "Pureline*"
     },
     {
-      "local_name": "Pureline"
-    },
-    {
-      "local_name": "Pureline Pro"
-    },
-    {
-      "local_name": "PurelinePro"
+      "local_name": "Clou*",
+      "service_uuid": "8ec90001-f315-4f60-9fb8-838830daea50"
     }
   ],
   "codeowners": [
