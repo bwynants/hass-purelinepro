@@ -8,101 +8,13 @@ plugin: every test runs its own event loop.
 from __future__ import annotations
 
 import asyncio
-import struct
-import sys
 import time
-import types
 
 import pytest
 
+from fake_ble import Hood, packet_400, packet_402, packet_403, run
 from purelinepro_ble import client as client_mod
 from purelinepro_ble.client import PurelineProClient
-
-
-class FakeBleakClient:
-    """The part of BleakClient the client uses; records what is written."""
-
-    def __init__(self, address, disconnected_callback=None):
-        self.is_connected = False
-        self.written: list[str] = []
-        self._disconnected_callback = disconnected_callback
-
-    async def connect(self):
-        self.is_connected = True
-
-    async def start_notify(self, *_args):
-        pass
-
-    async def write_gatt_char(self, _uuid, data, response=False):
-        self.written.append(data.decode())
-
-    async def disconnect(self):
-        if self.is_connected:
-            self.is_connected = False
-            self._disconnected_callback(self)
-
-    def drop(self):
-        """Lose the link, as the backend reports it."""
-        self.is_connected = False
-        self._disconnected_callback(self)
-
-
-@pytest.fixture(autouse=True)
-def fast_fake_ble(monkeypatch):
-    fake_bleak = types.ModuleType("bleak")
-    fake_bleak.BleakClient = FakeBleakClient
-    monkeypatch.setitem(sys.modules, "bleak", fake_bleak)
-    # A None entry makes the import fail, so the client takes its plain
-    # BleakClient path instead of bleak_retry_connector.
-    monkeypatch.setitem(sys.modules, "bleak_retry_connector", None)
-    # A command waits 0.2 s after its write, then this long for the reply.
-    monkeypatch.setattr(client_mod, "REQUEST_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(client_mod, "RESYNC_DRAIN_S", 0.3)
-
-
-def packet_400(fan_speed: int) -> bytes:
-    return struct.pack("<BBBBBBBBHHHH", 1, fan_speed, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-
-
-def packet_402(grease_seconds: int) -> bytes:
-    # greasetime is stored big-endian
-    return struct.pack("<HBB", 0, 0, 0) + struct.pack(">I", grease_seconds) + bytes(12)
-
-
-def packet_403(fan_seconds: int) -> bytes:
-    return bytes(10) + struct.pack(">I", fan_seconds) + bytes(6)
-
-
-class Hood:
-    """A connected client plus helpers to answer it."""
-
-    def __init__(self):
-        self.states: list[dict] = []
-        self.client = PurelineProClient("AA:BB:CC:DD:EE:FF", self.states.append)
-
-    async def __aenter__(self):
-        await self.client.connect()
-        self.ble = self.client._client
-        return self
-
-    async def __aexit__(self, *_exc):
-        await self.client.disconnect()
-
-    def notify_in(self, delay: float, data: bytes) -> None:
-        asyncio.get_running_loop().call_later(
-            delay, self.client._on_notification, 0, data
-        )
-
-    @property
-    def merged(self) -> dict:
-        merged: dict = {}
-        for state in self.states:
-            merged.update(state)
-        return merged
-
-
-def run(test):
-    asyncio.run(test())
 
 
 def test_late_402_reply_is_not_parsed_as_403():

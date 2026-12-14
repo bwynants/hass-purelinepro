@@ -46,6 +46,13 @@ _STATUS_CYCLE_SLEEP = 3
 # Every Nth poll (~30s) also refresh the slow-changing extended status (402/403/404).
 _STATUS_CYCLE_INTERVAL = 10
 
+# Pause between "link up" and the notification subscription: ESPHome BT proxies
+# occasionally drop the link if GATT operations start too quickly.
+_SETTLE_DELAY_S = 0.5
+# Pause after every write: the BLE proxy and the hood drop the connection when
+# writes arrive too quickly (observed at RSSI ≈ -80 dBm).
+_WRITE_GAP_S = 0.2
+
 # A connection problem is only logged once the hood has been unreachable this
 # long. BLE links through a proxy drop and come back within seconds many times
 # a day; logging every failed attempt buried the log in warnings (119 in ten
@@ -236,11 +243,7 @@ class PurelineProClient:
                 )
             except ImportError:
                 # Fallback if bleak_retry_connector not available (standalone use)
-                self._client = BleakClient(
-                    self._address,
-                    disconnected_callback=self._on_bleak_disconnected,
-                )
-                await self._client.connect()
+                self._client = await self._connect_by_address(BleakClient)
         elif self._ble_device_factory is not None:
             # Factory is set (HA context) but device is not currently visible.
             # Do NOT fall back to raw BleakClient — HA's BLE stack will reject it.
@@ -250,11 +253,7 @@ class PurelineProClient:
             )
         else:
             # Standalone (non-HA) use: connect directly by address
-            self._client = BleakClient(
-                self._address,
-                disconnected_callback=self._on_bleak_disconnected,
-            )
-            await self._client.connect()
+            self._client = await self._connect_by_address(BleakClient)
 
         # The link is up but not usable until the notification subscription
         # is active. If anything fails from here on, drop the link again:
@@ -264,9 +263,7 @@ class PurelineProClient:
             if self._closed:
                 raise RuntimeError("Client was closed while connecting")
 
-            # Small settle delay: ESPHome BT proxies occasionally drop the link if
-            # GATT operations start too quickly after the connection is established.
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(_SETTLE_DELAY_S)
 
             if self._client is None:
                 raise RuntimeError("Disconnected before the notification subscription")
@@ -286,6 +283,20 @@ class PurelineProClient:
         _LOGGER.debug("Connected to Pureline Pro %s", self._address)
         self._notification_active = True
         self.fast_count = 0
+
+    async def _connect_by_address(self, client_class: Any) -> Any:
+        """Connect a plain BleakClient and return it once the link is up.
+
+        The client is only handed over when connected: a disconnect() that
+        runs meanwhile must not find, and forget, a link that is still
+        coming up. _do_connect sees the closed flag afterwards and drops it.
+        """
+        client = client_class(
+            self._address,
+            disconnected_callback=self._on_bleak_disconnected,
+        )
+        await client.connect()
+        return client
 
     async def _drop_connection(self, reconnect: bool = True) -> None:
         """Close a link whose setup failed; by default a retry follows."""
@@ -407,9 +418,7 @@ class PurelineProClient:
         try:
             await self._client.write_gatt_char(UART_RX_CHAR_UUID, frame.encode(), response=False)
 
-            # 200 ms gap between writes — the BLE proxy and device drop the
-            # connection when writes arrive too quickly (observed at RSSI ≈ -80 dBm).
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(_WRITE_GAP_S)
 
             # Wait for notification or timeout
             response = await asyncio.wait_for(self._response_future, REQUEST_TIMEOUT_S)
