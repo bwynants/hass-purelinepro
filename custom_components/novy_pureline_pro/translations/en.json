@@ -42,6 +42,13 @@
       }
     }
   },
+  "selector": {
+    "device": {
+      "options": {
+        "manual": "Enter MAC address manually…"
+      }
+    }
+  },
   "entity": {
     "fan": {
       "extractor_fan": {

@@ -42,6 +42,13 @@
       }
     }
   },
+  "selector": {
+    "device": {
+      "options": {
+        "manual": "MAC-adres handmatig invoeren…"
+      }
+    }
+  },
   "entity": {
     "fan": {
       "extractor_fan": {

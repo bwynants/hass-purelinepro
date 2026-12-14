@@ -20,6 +20,12 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .const import (
     CONF_AMBI_ON_DELAYED_OFF,
@@ -32,8 +38,11 @@ _LOGGER = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from .coordinator import PurelineProConfigEntry
 
-# Sentinel value used in the device-picker to route to manual MAC entry
-_MANUAL_MAC_KEY = "__manual__"
+# Sentinel value used in the device-picker to route to manual MAC entry.
+# It is also the translation key of that option (selector.device.options in
+# the translation files), so it has to be a valid key: lower case, no leading
+# or trailing underscore.
+_MANUAL_MAC_KEY = "manual"
 
 
 def _is_valid_mac(address: str) -> bool:
@@ -116,10 +125,10 @@ class PurelineProConfigFlow(ConfigFlow, domain="novy_pureline_pro"):
                 title=f"Pureline Pro ({self._discovered_address})",
                 data={CONF_ADDRESS: self._discovered_address},
             )
+        # No fields: mark the step as a plain confirmation for the frontend.
+        self._set_confirm_only()
         return self.async_show_form(
             step_id="bluetooth_confirm",
-            # Empty schema — HA renders a plain "Submit" button
-            data_schema=vol.Schema({}),
             description_placeholders={
                 "name": self.context.get("title_placeholders", {}).get(
                     "name", self._discovered_address
@@ -159,8 +168,24 @@ class PurelineProConfigFlow(ConfigFlow, domain="novy_pureline_pro"):
             # Nothing in the BT cache — go straight to manual entry
             return await self.async_step_manual()
 
-        # Add a sentinel option that routes to manual MAC entry
-        options = {**candidates, _MANUAL_MAC_KEY: "Enter MAC address manually…"}
+        # The devices found, plus an option that routes to manual MAC entry.
+        # That option is translated through translation_key; its label here
+        # is the fallback for languages without a translation.
+        device_selector = SelectSelector(
+            SelectSelectorConfig(
+                options=[
+                    *(
+                        SelectOptionDict(value=address, label=label)
+                        for address, label in candidates.items()
+                    ),
+                    SelectOptionDict(
+                        value=_MANUAL_MAC_KEY, label="Enter MAC address manually…"
+                    ),
+                ],
+                mode=SelectSelectorMode.DROPDOWN,
+                translation_key="device",
+            )
+        )
 
         if user_input is not None:
             address = user_input[CONF_ADDRESS]
@@ -169,7 +194,6 @@ class PurelineProConfigFlow(ConfigFlow, domain="novy_pureline_pro"):
 
             await self.async_set_unique_id(address)
             self._abort_if_unique_id_configured(updates={CONF_ADDRESS: address})
-            name = candidates.get(address, address)
             return self.async_create_entry(
                 title=f"Pureline Pro ({address})",
                 data={CONF_ADDRESS: address},
@@ -177,9 +201,7 @@ class PurelineProConfigFlow(ConfigFlow, domain="novy_pureline_pro"):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {vol.Required(CONF_ADDRESS): vol.In(options)}
-            ),
+            data_schema=vol.Schema({vol.Required(CONF_ADDRESS): device_selector}),
         )
 
     # ------------------------------------------------------------------
