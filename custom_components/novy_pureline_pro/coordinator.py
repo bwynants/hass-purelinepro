@@ -392,8 +392,16 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         entities, and with them the device, have been created.
         """
         registry = dr.async_get(self.hass)
-        device = registry.async_get_device(
-            identifiers={(DOMAIN, self.config_entry.entry_id)}
+        entry_id = self.config_entry.entry_id
+        # Looked up through the config entry: async_get_device is deprecated
+        # and its replacements do not exist in older Home Assistant versions.
+        device = next(
+            (
+                entry
+                for entry in dr.async_entries_for_config_entry(registry, entry_id)
+                if (DOMAIN, entry_id) in entry.identifiers
+            ),
+            None,
         )
         if device is None:
             # Not registered yet: build_device_info supplies the version
