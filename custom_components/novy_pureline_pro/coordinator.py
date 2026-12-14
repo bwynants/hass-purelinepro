@@ -38,6 +38,10 @@ type PurelineProConfigEntry = ConfigEntry["PurelineProCoordinator"]
 # Past that the fan is left alone: switching it off hours later would hit
 # whoever is cooking by then.
 AUTO_OFF_RETRY_S = 10
+# Seconds between updates of the countdown shown by the Off Timer sensor,
+# which counts in steps of 0.1 min. Updating every second would write a
+# state, and a recorder row, 1800 times in a 30-minute countdown.
+AUTO_OFF_TICK_S = 6
 AUTO_OFF_GIVE_UP_S = 3600
 
 
@@ -378,7 +382,7 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Start (or restart) the software delayed-off countdown.
 
         Runs a background task that updates
-        ``coordinator.data["auto_off_seconds"]`` every second so the Off Timer
+        ``coordinator.data["auto_off_seconds"]`` every 6 seconds so the Off Timer
         sensor shows the remaining time, and turns the fan off when it expires.
         The deadline is stored on disk, so the countdown survives a reload of
         the entry and a restart of Home Assistant.
@@ -468,7 +472,9 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         while (remaining := deadline - time.time()) > 0:
             self.data["auto_off_seconds"] = math.ceil(remaining)
             self.async_set_updated_data(self.data)
-            await asyncio.sleep(min(1, remaining))
+            # Sleep to the next multiple of the tick, so the steps stay
+            # aligned for a countdown of any length (also a restored one).
+            await asyncio.sleep(remaining % AUTO_OFF_TICK_S or AUTO_OFF_TICK_S)
         self.data["auto_off_seconds"] = 0
         self.async_set_updated_data(self.data)
 

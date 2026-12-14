@@ -54,7 +54,7 @@ The hood's own firmware also switches the light to the ambi preset at that momen
 
 | Entity | Description |
 |---|---|
-| Off Timer | Time left before the fan switches off, during a delayed off. |
+| Off Timer | Time left before the fan switches off, during a delayed off. Counts down in steps of 0.1 minute. |
 | Boost Timer | Time left in boost mode (fan at +75 %) before the speed is lowered. |
 | Grease Filter Timer | Time left before the grease filter needs cleaning. |
 | LED Operating Hours | Total hours the LEDs have been on. |
