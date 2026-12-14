@@ -125,6 +125,8 @@ class OperatingHoursFanSensor(_BaseSensor):
     """Total fan operating time in minutes."""
 
     _attr_translation_key = "operating_hours_fan"
+    # A lifetime counter: it only goes up.
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_native_unit_of_measurement = UnitOfTime.HOURS
     _attr_suggested_display_precision = 0
     _attr_icon = "mdi:fan-clock"
@@ -144,6 +146,8 @@ class OperatingHoursLEDSensor(_BaseSensor):
     """Total LED operating time in minutes."""
 
     _attr_translation_key = "operating_hours_led"
+    # A lifetime counter: it only goes up.
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_native_unit_of_measurement = UnitOfTime.HOURS
     _attr_suggested_display_precision = 0
     _attr_icon = "mdi:led-on"
