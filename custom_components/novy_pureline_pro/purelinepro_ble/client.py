@@ -126,11 +126,11 @@ class PurelineProClient:
         # happen to be 20 bytes).
         self._pending_status_cmd: int | None = None
 
-        # we should not start sending commands until the notification subscription is active, otherwise the device drops them on the floor and we get out of sync with pending_count
-        self._notification_active : bool = False
+        # No command is sent until the notification subscription is active:
+        # the reply would be lost.
+        self._notification_active: bool = False
 
-        # Counts entity commands or status request sent but not yet ACK-ed by the device.
-        # so we never overlap commands with cmds or status polls.
+        # Resolved by the reply to the one command in flight (see _transact).
         self._response_future: asyncio.Future | None = None
 
         # Reply stream resynchronisation (see send_command). After a timeout
@@ -504,8 +504,6 @@ class PurelineProClient:
         self._notification_active = False
         self._fail_pending_command()
 
-        # Request a full 402/403/404 cycle after the next reconnect so state
-        # is refreshed as soon as the connection is restored.
         if self._on_disconnect_cb:
             self._on_disconnect_cb()
         self._schedule_reconnect()
@@ -547,7 +545,7 @@ class PurelineProClient:
                 # Already noted by connect(); logged once the outage lasts.
                 _LOGGER.debug("Reconnect attempt failed: %s", err)
 
-    # ----------------------------------------x--------------------------
+    # ------------------------------------------------------------------
     # Internal — notification / packet parsing
     # ------------------------------------------------------------------
 
@@ -559,7 +557,6 @@ class PurelineProClient:
                     len(data), self._pending_status_cmd, data.hex(),
                 )
                 return
-            # You might want to decode/parse the data here
             try:
                 response = self._handle_notification(data)
                 self._response_future.set_result(response)

@@ -27,7 +27,7 @@ CMD_HOOD_STATUS_404 = 404
 HOOD_STATUS_CMDS = (CMD_HOOD_STATUS, CMD_HOOD_STATUS_402, CMD_HOOD_STATUS_403, CMD_HOOD_STATUS_404)
 
 # Packet sizes in bytes
-# Packet402/403/404 may all be 20 bytes — _pending_extended_cmd tag disambiguates
+# Packet402/403/404 may all be 20 bytes — the client's _pending_status_cmd tells them apart
 PACKET_400_SIZE = 16
 PACKET_402_SIZE = 20
 PACKET_403_SIZE = 20  # struct format is also 20 bytes (BBIIIBBBBB B = 20)

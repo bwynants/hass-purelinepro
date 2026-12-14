@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.const import EntityCategory, UnitOfTime
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -48,17 +48,13 @@ class _BaseSensor(CoordinatorEntity["PurelineProCoordinator"], SensorEntity):
         self._attr_unique_id = f"{entry.entry_id}_{unique_suffix}"
         self._attr_device_info = build_device_info(entry.entry_id)
 
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self.async_write_ha_state()
-
     @property
     def available(self) -> bool:
         return self.coordinator.available
 
 
 class OffTimerSensor(_BaseSensor):
-    """Seconds remaining until the hood switches off.
+    """Minutes remaining until the hood switches off.
 
     Shows the software delayed-off countdown when active, falling back to
     the device's own stop-timer (``stopping`` flag in Packet400).
@@ -72,7 +68,7 @@ class OffTimerSensor(_BaseSensor):
         super().__init__(coordinator, entry, "sensor_off_timer")
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> float | None:
         # Software countdown (delayed-off button) takes precedence.
         auto_off = self.coordinator.data.get("auto_off_seconds", 0)
         if auto_off:
@@ -85,7 +81,7 @@ class OffTimerSensor(_BaseSensor):
 
 
 class BoostTimerSensor(_BaseSensor):
-    """Seconds remaining in boost mode."""
+    """Minutes remaining in boost mode."""
 
     _attr_translation_key = "boost_timer"
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
@@ -96,7 +92,7 @@ class BoostTimerSensor(_BaseSensor):
         super().__init__(coordinator, entry, "sensor_boost_timer")
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> float | None:
         boost = self.coordinator.data.get("boost", False)
         if not boost:
             return 0
@@ -105,7 +101,7 @@ class BoostTimerSensor(_BaseSensor):
 
 
 class GreaseTimerSensor(_BaseSensor):
-    """Minutes until the grease filter needs cleaning."""
+    """Hours until the grease filter needs cleaning."""
 
     _attr_translation_key = "grease_filter_timer"
     _attr_native_unit_of_measurement = UnitOfTime.HOURS
@@ -116,13 +112,13 @@ class GreaseTimerSensor(_BaseSensor):
         super().__init__(coordinator, entry, "sensor_grease_timer")
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> float | None:
         value = self.coordinator.data.get("grease_minutes")
         return value / 60 if value is not None else None
 
 
 class OperatingHoursFanSensor(_BaseSensor):
-    """Total fan operating time in minutes."""
+    """Total fan operating time in hours."""
 
     _attr_translation_key = "operating_hours_fan"
     # A lifetime counter: it only goes up.
@@ -135,7 +131,7 @@ class OperatingHoursFanSensor(_BaseSensor):
         super().__init__(coordinator, entry, "sensor_operating_fan")
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> float | None:
         value = self.coordinator.data.get("fan_operating_minutes")
         return value / 60 if value is not None else None
 
@@ -143,7 +139,7 @@ class OperatingHoursFanSensor(_BaseSensor):
 
 
 class OperatingHoursLEDSensor(_BaseSensor):
-    """Total LED operating time in minutes."""
+    """Total LED operating time in hours."""
 
     _attr_translation_key = "operating_hours_led"
     # A lifetime counter: it only goes up.
@@ -156,7 +152,7 @@ class OperatingHoursLEDSensor(_BaseSensor):
         super().__init__(coordinator, entry, "sensor_operating_led")
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> float | None:
         value = self.coordinator.data.get("led_operating_minutes")
         return value / 60 if value is not None else None
 

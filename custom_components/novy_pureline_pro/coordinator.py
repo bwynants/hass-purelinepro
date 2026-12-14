@@ -7,7 +7,7 @@ import logging
 import math
 import time
 from collections.abc import Coroutine
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from homeassistant.components.bluetooth import (
     BluetoothCallbackMatcher,
@@ -26,10 +26,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import CMD_HOOD_STATUS, CMD_FAN_STATE, CONF_ADDRESS, DOMAIN
+from .purelinepro_ble import PurelineProClient
 from .purelinepro_ble.const import HOOD_STATUS_CMDS
-
-if TYPE_CHECKING:
-    from .purelinepro_ble import PurelineProClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,8 +79,6 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._address: str = entry.data[CONF_ADDRESS]
         self.data: dict[str, Any] = {}
         self._ble_device: Any = None  # BLEDevice, kept fresh by BT callback
-
-        from .purelinepro_ble import PurelineProClient  # deferred — avoids blocking import
 
         self._client: PurelineProClient = PurelineProClient(
             address=self._address,

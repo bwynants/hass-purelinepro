@@ -21,8 +21,6 @@ from .purelinepro_ble.const import (  # noqa: F401
     CMD_RESET_GREASE,
     COLOR_TEMP_KELVIN_COOL,
     COLOR_TEMP_KELVIN_WARM,
-    COLOR_TEMP_MIREDS_COOL,
-    COLOR_TEMP_MIREDS_WARM,
     UART_SERVICE_UUID,
 )
 
@@ -31,10 +29,6 @@ DOMAIN = "novy_pureline_pro"
 # HA color-temp range (Kelvin, required since HA 2026.1)
 COLOR_TEMP_MIN_KELVIN = COLOR_TEMP_KELVIN_WARM   # 2700 K  (warmest)
 COLOR_TEMP_MAX_KELVIN = COLOR_TEMP_KELVIN_COOL   # 6500 K  (coolest)
-
-# Mired aliases kept for any internal conversion helpers
-COLOR_TEMP_MIN_MIREDS = COLOR_TEMP_MIREDS_COOL
-COLOR_TEMP_MAX_MIREDS = COLOR_TEMP_MIREDS_WARM
 
 # Config entry keys
 CONF_ADDRESS = "address"

@@ -10,8 +10,6 @@ from .const import (
     COLOR_TEMP_MIREDS_WARM,
     PACKET_400_SIZE,
     PACKET_402_SIZE,
-    PACKET_403_SIZE,
-    PACKET_404_SIZE,
 )
 
 
@@ -62,7 +60,7 @@ def mireds_to_raw_colortemp(mireds: int) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Packet 400 (16 bytes) — main operating state, polled every second
+# Packet 400 (16 bytes) — main operating state, polled every 3 seconds
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -157,12 +155,12 @@ class Packet402:
 
 
 # ---------------------------------------------------------------------------
-# Packet 403 (21 bytes) — default speeds, operating hours (fan)
+# Packet 403 (20 bytes) — default speeds, operating hours (fan)
 # ---------------------------------------------------------------------------
 
 @dataclass
 class Packet403:
-    """Extended status packet (cmd 403), 21 bytes."""
+    """Extended status packet (cmd 403), 20 bytes."""
 
     switch_off_fan_speed: int = 0
     unknown1: int = 0

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import voluptuous as vol
 
@@ -34,9 +34,6 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-if TYPE_CHECKING:
-    from .coordinator import PurelineProConfigEntry
 
 # Sentinel value used in the device-picker to route to manual MAC entry.
 # It is also the translation key of that option (selector.device.options in
