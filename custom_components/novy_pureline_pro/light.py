@@ -95,14 +95,18 @@ class ExtractorLightEntity(CoordinatorEntity["PurelineProCoordinator"], LightEnt
         if ATTR_BRIGHTNESS in kwargs:
             brightness_ha = kwargs[ATTR_BRIGHTNESS] / 255.0
 
+        # The colour temperature is only written when the caller asks for one.
+        # Without it the hood's own raw value is used as is (to pick the
+        # preset below): converting it to mireds and back is lossy and would
+        # write a value one step off on every turn_on.
         kelvin: int | None = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
+        raw_colortemp: int | None
         if kelvin is not None:
-            mireds = _kelvin_to_mireds(kelvin)
+            raw_colortemp = mireds_to_raw_colortemp(_kelvin_to_mireds(kelvin))
         else:
-            stored_mireds = self.coordinator.data.get("color_temp_mireds")
-            mireds = stored_mireds if stored_mireds is not None else 200
-
-        raw_colortemp = mireds_to_raw_colortemp(mireds)
+            raw_colortemp = self.coordinator.data.get("colortemp")
+            if raw_colortemp is None:
+                raw_colortemp = mireds_to_raw_colortemp(200)
 
         if not self.coordinator.data.get("light_state"):
             # Choose ambi vs white based on color temperature
@@ -119,7 +123,7 @@ class ExtractorLightEntity(CoordinatorEntity["PurelineProCoordinator"], LightEnt
                 await self.coordinator.send_command(CMD_LIGHT_BRIGHTNESS, 1, raw_brightness)
 
         # C++ sends {1, value}: [22;1;colortemp]
-        if raw_colortemp != self.coordinator.data.get("colortemp"):
+        if kelvin is not None and raw_colortemp != self.coordinator.data.get("colortemp"):
             await self.coordinator.send_command(CMD_LIGHT_COLORTEMP, 1, raw_colortemp)
 
         await self.coordinator.send_command(CMD_HOOD_STATUS, 0)
