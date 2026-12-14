@@ -104,6 +104,30 @@
       }
     }
   },
+  "services": {
+    "send_command": {
+      "name": "Commando verzenden",
+      "description": "Stuurt een ruw commandoframe naar de dampkap, voor commando's zonder entiteit of om het protocol te verkennen. Frameformaat: [commando;arg1;arg2;...].",
+      "fields": {
+        "config_entry_id": {
+          "name": "Dampkap",
+          "description": "De Pureline Pro waarnaar verzonden wordt. Mag leeg blijven wanneer er maar één dampkap geconfigureerd is."
+        },
+        "command": {
+          "name": "Commando",
+          "description": "Commando-ID, bijvoorbeeld 10 (aan/uit), 28 (ventilatorsnelheid), 400 (status)."
+        },
+        "args": {
+          "name": "Argumenten",
+          "description": "Lijst van gehele getallen als argumenten, bijvoorbeeld [1, 3]."
+        },
+        "refresh": {
+          "name": "Verversen",
+          "description": "Vraag nadien een statusrapport op zodat de entiteiten bijgewerkt worden."
+        }
+      }
+    }
+  },
   "exceptions": {
     "entry_not_found": {
       "message": "Geen Novy Pureline Pro met config entry id {entry_id}."
