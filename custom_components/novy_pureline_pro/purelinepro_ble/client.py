@@ -118,9 +118,9 @@ class PurelineProClient:
 
         self.fast_count : int = 0
 
-        # Guards against concurrent connect() calls (e.g. reconnect loop +
-        # coordinator BT-advertisement callback racing each other).
-        self._connecting: bool = False
+        # One connect attempt at a time: the poll loop, the reconnect loop and
+        # the coordinator's advertisement callback all call connect().
+        self._connect_lock: asyncio.Lock = asyncio.Lock()
 
         # Set by disconnect(): the link is being taken down on purpose, so the
         # disconnected callback must not reconnect and a connect attempt that
@@ -164,9 +164,10 @@ class PurelineProClient:
     async def connect(self) -> None:
         """Open the BLE connection and subscribe to NUS notifications.
 
-        Guards against concurrent calls: if a connect attempt is already in
-        progress the second caller waits for it to finish rather than returning
-        immediately, so callers always see a settled is_connected state.
+        One attempt runs at a time. A caller that arrives during another
+        caller's attempt waits for it: when that attempt succeeded it returns,
+        otherwise it makes an attempt of its own. Either way connect() only
+        returns once the link is usable (notification subscription active).
 
         A failure is noted for the outage log (see _note_connect_failure) and
         re-raised; callers log it at debug level only.
@@ -174,30 +175,21 @@ class PurelineProClient:
         _LOGGER.debug("connect() Pureline Pro")
         if self._closed:
             raise RuntimeError("Client is closed — call start_polling() to reopen")
-        if self.is_connected:
-            _LOGGER.debug("connect() called but already connected — skipping")
-            return
-        if self._connecting:
-            # Another coroutine is mid-connect — wait for it to settle.
-            _LOGGER.debug("connect() waiting for in-progress connect to settle")
-            while self._connecting and not self.is_connected:
-                await asyncio.sleep(0.2)
-            # If that attempt succeeded we're done; otherwise fall through and
-            # try again ourselves.
+        if self._connect_lock.locked():
+            _LOGGER.debug("connect() waiting for the attempt in progress")
+        async with self._connect_lock:
+            # State may have changed while waiting for the lock.
+            if self._closed:
+                raise RuntimeError("Client is closed — call start_polling() to reopen")
             if self.is_connected:
-                _LOGGER.debug("connect() settled — already connected")
+                _LOGGER.debug("connect() called but already connected — skipping")
                 return
-            _LOGGER.debug("connect() settled — not connected, retrying")
-
-        self._connecting = True
-        try:
-            await self._do_connect()
-        except Exception as err:
-            self._note_connect_failure(err)
-            raise
-        finally:
-            self._connecting = False
-        self._note_connected()
+            try:
+                await self._do_connect()
+            except Exception as err:
+                self._note_connect_failure(err)
+                raise
+            self._note_connected()
 
     def _note_connect_failure(self, err: Exception) -> None:
         """Log a connection problem, but only once it has lasted a while."""
@@ -615,7 +607,7 @@ class PurelineProClient:
 
     def can_attempt_connect(self) -> bool:
         """Return whether we're allowed to attempt a connection now."""
-        if self._connecting:
+        if self._connect_lock.locked():
             return False
         now = asyncio.get_running_loop().time()
         return now - self._last_connect_attempt >= self._connect_cooldown

@@ -102,7 +102,7 @@ def test_failed_connect_raises_and_can_be_retried():
         with pytest.raises(OSError, match="connect failed"):
             await client.connect()
         assert not client.is_connected
-        assert not client._connecting
+        assert not client._connect_lock.locked()
 
         await client.connect()
         assert client.is_connected
@@ -123,6 +123,46 @@ def test_concurrent_connects_share_one_link():
         assert backend.connect_attempts == 1
 
         await client.disconnect()
+
+    run(test)
+
+
+def test_connect_during_the_settle_window_waits_for_a_usable_link(monkeypatch):
+    monkeypatch.setattr(client_mod, "_SETTLE_DELAY_S", 0.2)
+
+    async def test():
+        client = make_client()
+        first = asyncio.ensure_future(client.connect())
+        await until(lambda: client.is_connected)
+        assert not client._notification_active  # link up, not subscribed yet
+
+        # A second caller does not return on the half-ready link.
+        await client.connect()
+        assert client._notification_active
+        assert backend.connect_attempts == 1
+
+        await first
+        await client.disconnect()
+
+    run(test)
+
+
+def test_connect_waiting_for_another_attempt_sees_the_client_close():
+    async def test():
+        client = make_client()
+        backend.connect_delay = 0.1
+        first = asyncio.ensure_future(client.connect())
+        await asyncio.sleep(0.01)
+        second = asyncio.ensure_future(client.connect())
+        await asyncio.sleep(0.01)
+
+        await client.disconnect()
+
+        for attempt in (first, second):
+            with pytest.raises(RuntimeError, match="closed"):
+                await attempt
+        assert backend.connect_attempts == 1  # the waiter made no attempt
+        assert backend.open_links == []
 
     run(test)
 
