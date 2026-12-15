@@ -10,6 +10,10 @@
       "service_uuid": "8ec90001-f315-4f60-9fb8-838830daea50"
     }
   ],
+  "categories": [
+    "appliances_cleaning.cooking",
+    "climate.fans_ventilation"
+  ],
   "codeowners": [
     "@bwynants"
   ],
