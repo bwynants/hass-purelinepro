@@ -171,8 +171,40 @@ class Hood:
         return merged
 
 
+class _VirtualClockLoop(asyncio.SelectorEventLoop):
+    """Event loop whose clock jumps instead of waiting.
+
+    When nothing is ready to run, the loop would sleep until its next timer.
+    Here it moves its clock to that timer at once.  Every sleep and timeout
+    in a test then takes exactly as long as written, however slow or busy
+    the machine is, and the tests do not spend real time waiting.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Not zero: a real loop clock never starts there, and the client
+        # compares it with "never" timestamps of 0.
+        self._virtual_time = 1000.0
+        real_select = self._selector.select
+
+        def select(timeout=None):
+            if timeout is None:
+                # No task can run and no timer is pending: the test hangs.
+                raise RuntimeError("test is deadlocked: nothing left to wait for")
+            if timeout > 0:
+                self._virtual_time += timeout
+            return real_select(0)
+
+        self._selector.select = select
+
+    def time(self) -> float:
+        return self._virtual_time
+
+
 def run(test):
-    asyncio.run(test())
+    """Run an async test on the virtual clock."""
+    with asyncio.Runner(loop_factory=_VirtualClockLoop) as runner:
+        runner.run(test())
 
 
 async def until(condition: Callable[[], object], timeout: float = 3.0) -> None:

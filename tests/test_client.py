@@ -8,7 +8,6 @@ plugin: every test runs its own event loop.
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -27,8 +26,10 @@ def test_late_402_reply_is_not_parsed_as_403():
 
             # The next command resyncs first; its 400 reply comes after the
             # late 402 reply, as the hood answers in order.
+            # 403 is written when that 400 reply is in (0.4 s from here) and
+            # waits 0.5 s: its reply at 0.75 s is well inside that window.
             hood.notify_in(0.4, packet_400(fan_speed=40))
-            hood.notify_in(0.9, packet_403(fan_seconds=7200))
+            hood.notify_in(0.75, packet_403(fan_seconds=7200))
             reply = await hood.client.send_command(403, 0)
 
             assert hood.ble.written == ["[402;0]", "[400;0]", "[403;0]"]
@@ -118,10 +119,11 @@ def test_disconnect_fails_the_waiting_command_at_once(monkeypatch):
     async def test():
         async with Hood() as hood:
             asyncio.get_running_loop().call_later(0.3, hood.ble.drop)
-            started = time.monotonic()
+            loop = asyncio.get_running_loop()
+            started = loop.time()
             with pytest.raises(ConnectionError):
                 await hood.client.send_command(28, 1, 50)
-            assert time.monotonic() - started < 1
+            assert loop.time() - started < 1
 
     run(test)
 
