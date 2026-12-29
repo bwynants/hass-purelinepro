@@ -411,6 +411,29 @@ class PurelineProCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             registry.async_update_device(device.id, sw_version=firmware)
         self._device_firmware = firmware
 
+    @property
+    def delayed_off_countdown_running(self) -> bool:
+        """True while the software countdown of the Delayed Off button runs.
+
+        Known without the hood: the countdown runs in Home Assistant.
+        """
+        return self._auto_off_deadline is not None
+
+    @property
+    def delayed_off_active(self) -> bool:
+        """True while a countdown is running that ends with the fan off.
+
+        That is the software countdown of the Delayed Off button, from the
+        button press until the fan is off (also while switching off is
+        being retried), or the hood's own stop timer. Raising the fan speed
+        ends the software countdown, and with it this.
+        """
+        if self._auto_off_deadline is not None:
+            return True
+        return bool(
+            self.data.get("stopping") and self.data.get("timer_seconds", 0) > 0
+        )
+
     def start_auto_off(self, duration_seconds: int, speed: int | None = None) -> None:
         """Start (or restart) the software delayed-off countdown.
 

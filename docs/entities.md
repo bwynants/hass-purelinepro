@@ -46,6 +46,8 @@ The countdown is cancelled, and the fan keeps running, when:
 - the fan is switched off another way;
 - the hood's own stop timer becomes active.
 
+The **Delayed Off Active** binary sensor shows how a countdown ended: when it turns off and the fan is off, the countdown ran out; when it turns off and the fan is still on, the countdown was cancelled.
+
 The countdown survives a reload of the integration and a restart of Home Assistant. If the hood cannot be reached when the countdown expires, switching off is retried for up to an hour; after that the fan is left as it is and a warning is logged.
 
 The hood's own firmware also switches the light to the ambi preset at that moment. In Home Assistant that is optional: see [Options](configuration.md#options).
@@ -60,8 +62,9 @@ The hood's own firmware also switches the light to the ambi preset at that momen
 | LED Operating Hours | Total hours the LEDs have been on. |
 | Fan Operating Hours | Total hours the fan has run. |
 
-## Binary sensor
+## Binary sensors
 
 | Entity | Description |
 |---|---|
 | Clean Grease Filter | On when the grease filter needs cleaning. |
+| Delayed Off Active | On while a countdown is running that ends with the fan off: a [Delayed Off](#delayed-off), from the button press until the fan is off, or the hood's own stop timer. Stays available during a Delayed Off countdown when the hood is out of reach. |

@@ -1,0 +1,182 @@
+blueprint:
+  name: "Novy Pureline Pro: grease filter reminder"
+  description: >-
+    Sends a notification to a phone when the hood's grease filter needs
+    cleaning, and repeats it on the chosen weekdays until the filter timer
+    is reset.
+
+
+    The notification can carry a button that resets the filter timer, for
+    when the filter has been cleaned.
+  domain: automation
+  author: bwynants
+  source_url: https://github.com/bwynants/hass-purelinepro/blob/main/blueprints/automation/novy_pureline_pro/grease_filter_reminder.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    hood_section:
+      name: Hood
+      icon: mdi:filter-remove
+      input:
+        grease_sensor:
+          name: Clean Grease Filter sensor
+          selector:
+            entity:
+              filter:
+                - integration: novy_pureline_pro
+                  domain: binary_sensor
+                  device_class: problem
+        reset_button:
+          name: Reset Grease Filter button
+          description: The hood's *Reset Grease Filter* button entity.
+          selector:
+            entity:
+              filter:
+                - integration: novy_pureline_pro
+                  domain: button
+    notification_section:
+      name: Notification
+      icon: mdi:bell
+      input:
+        notify_device:
+          name: Phone
+          description: A device with the Home Assistant Companion app.
+          selector:
+            device:
+              filter:
+                - integration: mobile_app
+        notification_title:
+          name: Title
+          default: Extractor hood
+          selector:
+            text:
+        notification_message:
+          name: Message
+          default: The grease filter needs cleaning.
+          selector:
+            text:
+        with_reset_button:
+          name: Add a "Filter cleaned" button
+          description: Pressing it in the notification resets the filter timer.
+          default: true
+          selector:
+            boolean:
+        reset_button_label:
+          name: Label of that button
+          default: Filter cleaned
+          selector:
+            text:
+    repeat_section:
+      name: Repeat
+      icon: mdi:calendar-clock
+      collapsed: true
+      input:
+        repeat_days:
+          name: Repeat on
+          description: >-
+            Weekdays on which the reminder is sent again while the filter
+            still needs cleaning. Leave empty to be told only once.
+          default:
+            - sat
+          selector:
+            select:
+              multiple: true
+              options:
+                - label: Monday
+                  value: mon
+                - label: Tuesday
+                  value: tue
+                - label: Wednesday
+                  value: wed
+                - label: Thursday
+                  value: thu
+                - label: Friday
+                  value: fri
+                - label: Saturday
+                  value: sat
+                - label: Sunday
+                  value: sun
+        repeat_time:
+          name: Repeat at
+          default: "10:00:00"
+          selector:
+            time:
+
+# Each run is one short notification or one button press.
+mode: queued
+max: 5
+max_exceeded: silent
+
+# The action name of the notification button carries the sensor's entity ID,
+# so two hoods with this blueprint do not reset each other's filter timer.
+trigger_variables:
+  grease_sensor: !input grease_sensor
+  reset_action: "{{ 'NOVY_GREASE_RESET_' ~ grease_sensor }}"
+
+variables:
+  repeat_days: !input repeat_days
+  with_reset_button: !input with_reset_button
+  reset_button_label: !input reset_button_label
+  reset_button: !input reset_button
+
+triggers:
+  # Only a direct change from off to on: a hood that reconnects with the
+  # warning still on (unavailable to on) is not a new warning.
+  - trigger: state
+    id: dirty
+    entity_id: !input grease_sensor
+    from: "off"
+    to: "on"
+  - trigger: time
+    id: repeat
+    at: !input repeat_time
+  - trigger: event
+    id: reset
+    event_type: mobile_app_notification_action
+    event_data:
+      action: "{{ reset_action }}"
+
+actions:
+  - choose:
+      - alias: Filter cleaned, reset the timer
+        conditions:
+          - condition: trigger
+            id: reset
+        sequence:
+          - alias: Wait for the hood if the Bluetooth link is down
+            wait_template: "{{ states(reset_button) not in ['unavailable', 'unknown'] }}"
+            timeout:
+              minutes: 5
+            continue_on_timeout: false
+          - action: button.press
+            target:
+              entity_id: !input reset_button
+
+      - alias: Send the reminder
+        conditions:
+          - condition: or
+            conditions:
+              - condition: trigger
+                id: dirty
+              - condition: and
+                conditions:
+                  - condition: trigger
+                    id: repeat
+                  - condition: state
+                    entity_id: !input grease_sensor
+                    state: "on"
+                  - condition: template
+                    value_template: >-
+                      {{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][now().weekday()]
+                         in repeat_days }}
+        sequence:
+          - domain: mobile_app
+            type: notify
+            device_id: !input notify_device
+            title: !input notification_title
+            message: !input notification_message
+            data:
+              tag: "{{ reset_action }}"
+              actions: >-
+                {{ [{'action': reset_action, 'title': reset_button_label}]
+                   if with_reset_button else [] }}

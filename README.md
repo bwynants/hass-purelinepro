@@ -10,6 +10,7 @@ The protocol was worked out by reverse-engineering the communication between the
 - **The remote's buttons** as entities, including *Delayed Off* with its countdown.
 - **Timers and usage**: off and boost timers, the grease-filter timer and warning, operating hours of the fan and the LEDs.
 - **Discovered automatically** over Bluetooth, through a local adapter or an ESPHome Bluetooth proxy.
+- **Two blueprints**: the hood follows the hob, and a reminder to clean the grease filter.
 - **A raw command action** for commands without an entity and for exploring the protocol.
 
 ## Compatibility
@@ -58,6 +59,7 @@ Tested with the Novy Pureline Pro and the Novy Cloud extractor hoods.
 | [Configuration](docs/configuration.md) | Discovery, manual set-up by MAC address, the options |
 | [Entities](docs/entities.md) | Every entity, and how *Delayed Off* works |
 | [Actions](docs/actions.md) | `send_command`: sending raw frames and reading the reply |
+| [Blueprints](docs/blueprints.md) | Ready-made automations: the hood follows the hob, a grease filter reminder |
 | [Troubleshooting](docs/troubleshooting.md) | Discovery problems and the debug log |
 | [Development](docs/development.md) | Tests, talking to a hood without Home Assistant, the checks on GitHub |
 

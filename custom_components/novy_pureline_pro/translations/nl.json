@@ -108,6 +108,9 @@
     "binary_sensor": {
       "clean_grease_filter": {
         "name": "Vetfilter reinigen"
+      },
+      "delayed_off_active": {
+        "name": "Uitgesteld uitschakelen actief"
       }
     }
   },

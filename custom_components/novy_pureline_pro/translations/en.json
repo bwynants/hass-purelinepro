@@ -108,6 +108,9 @@
     "binary_sensor": {
       "clean_grease_filter": {
         "name": "Clean Grease Filter"
+      },
+      "delayed_off_active": {
+        "name": "Delayed Off Active"
       }
     }
   },

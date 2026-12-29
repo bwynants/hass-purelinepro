@@ -1,0 +1,372 @@
+blueprint:
+  name: "Novy Pureline Pro: hood follows the hob"
+  description: >-
+    Switches the hood on when cooking starts and lets it run on and stop by
+    itself when cooking ends.
+
+
+    - **Hob on:** the fan goes to the chosen speed (a fan that already runs
+    faster is left alone) and the lights go on.
+
+    - **Hob off:** *Delayed Off* is pressed: the fan drops to the switch-off
+    speed and stops when the countdown ends. The lights are dimmed.
+
+    - **Countdown ended:** the lights go off.
+
+    - **Countdown cancelled** because someone raised the fan speed: the
+    lights go back to the cooking brightness and the hood keeps running.
+
+
+    Needs version 1.5.0 or later of the Novy Pureline Pro integration, for
+    the *Delayed Off Active* binary sensor.
+  domain: automation
+  author: bwynants
+  source_url: https://github.com/bwynants/hass-purelinepro/blob/main/blueprints/automation/novy_pureline_pro/hood_follows_hob.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    hob_section:
+      name: Hob
+      icon: mdi:stove
+      input:
+        hob:
+          name: Hob
+          description: >-
+            The entity that tells whether the hob is in use. For a power
+            sensor, create a Threshold helper first and pick that.
+          selector:
+            entity:
+              filter:
+                - domain:
+                    - binary_sensor
+                    - sensor
+                    - switch
+                    - input_boolean
+        hob_active_states:
+          name: States that mean "cooking"
+          description: The hood starts when the hob enters one of these states.
+          default:
+            - "on"
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+                - "on"
+                - in_use
+                - heat
+                - cooking
+        hob_idle_states:
+          name: States that mean "done"
+          description: >-
+            Delayed Off starts when the hob enters one of these states from
+            any other state (not from unavailable or unknown).
+          default:
+            - "off"
+          selector:
+            select:
+              multiple: true
+              custom_value: true
+              options:
+                - "off"
+                - idle
+                - standby
+        hob_off_delay:
+          name: Delay after the hob goes off
+          description: >-
+            How long the hob has to stay off before Delayed Off starts.
+          default:
+            hours: 0
+            minutes: 0
+            seconds: 10
+          selector:
+            duration:
+    hood_section:
+      name: Hood
+      icon: mdi:fan
+      input:
+        fan:
+          name: Fan
+          selector:
+            entity:
+              filter:
+                - integration: novy_pureline_pro
+                  domain: fan
+        delayed_off_button:
+          name: Delayed Off button
+          description: The hood's *Delayed Off* button entity.
+          selector:
+            entity:
+              filter:
+                - integration: novy_pureline_pro
+                  domain: button
+        delayed_off_active:
+          name: Delayed Off Active sensor
+          selector:
+            entity:
+              filter:
+                - integration: novy_pureline_pro
+                  domain: binary_sensor
+                  device_class: running
+        fan_speed:
+          name: Fan speed when cooking starts
+          default: 50
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+    light_section:
+      name: Lights
+      icon: mdi:lightbulb
+      collapsed: true
+      input:
+        lights:
+          name: Lights
+          description: >-
+            Lights to switch on while cooking, for example the hood's own
+            light. Leave empty to leave all lights alone.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: light
+        cooking_brightness:
+          name: Brightness while cooking
+          default: 100
+          selector:
+            number:
+              min: 1
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        wind_down_brightness:
+          name: Brightness during Delayed Off
+          description: >-
+            0 leaves the lights as they are, for example when the
+            integration's option "light to ambi on Delayed Off" is on.
+            Lights that were switched off meanwhile stay off.
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+    action_section:
+      name: Extra actions
+      icon: mdi:playlist-play
+      collapsed: true
+      input:
+        on_cooking_start:
+          name: When cooking starts
+          default: []
+          selector:
+            action:
+        on_wind_down:
+          name: When Delayed Off starts
+          default: []
+          selector:
+            action:
+        on_cancelled:
+          name: When Delayed Off is cancelled
+          description: The fan speed was raised during the countdown.
+          default: []
+          selector:
+            action:
+        on_finished:
+          name: When the hood has stopped
+          default: []
+          selector:
+            action:
+
+# The runs are short and must not be dropped: hob off can follow hob on
+# closely, and the end of a countdown can come while another run waits for
+# the hood to reconnect.
+mode: queued
+max: 5
+max_exceeded: silent
+
+variables:
+  hob_active_states: !input hob_active_states
+  hob_idle_states: !input hob_idle_states
+  fan: !input fan
+  delayed_off_active: !input delayed_off_active
+  fan_speed: !input fan_speed
+  lights: !input lights
+  wind_down_brightness: !input wind_down_brightness
+
+triggers:
+  - trigger: state
+    id: hob_on
+    entity_id: !input hob
+    to: !input hob_active_states
+  - trigger: state
+    id: hob_off
+    entity_id: !input hob
+    to: !input hob_idle_states
+    for: !input hob_off_delay
+  # Only a direct change from on to off: the sensor stays available during
+  # a countdown, and a hood that reconnects (unavailable to off) is not the
+  # end of one.
+  # The short wait is needed: the integration writes the fan and this sensor
+  # in the same update, and without it the fan state read below can still
+  # be the old one.
+  - trigger: state
+    id: countdown_ended
+    entity_id: !input delayed_off_active
+    from: "on"
+    to: "off"
+    for:
+      seconds: 5
+
+actions:
+  - choose:
+      - alias: Cooking started
+        conditions:
+          - condition: trigger
+            id: hob_on
+          # Not a change between two "cooking" states.
+          - condition: template
+            value_template: >-
+              {{ trigger.from_state is none
+                 or trigger.from_state.state not in hob_active_states }}
+        sequence:
+          - alias: Wait for the hood if the Bluetooth link is down
+            wait_template: "{{ states(fan) in ['on', 'off'] }}"
+            timeout:
+              minutes: 5
+            continue_on_timeout: false
+          - alias: Never slow down a fan that already runs faster
+            if:
+              - condition: template
+                value_template: >-
+                  {{ is_state(fan, 'off')
+                     or state_attr(fan, 'percentage') | int(0) < fan_speed | int }}
+            then:
+              - action: fan.set_percentage
+                target:
+                  entity_id: !input fan
+                data:
+                  percentage: !input fan_speed
+          - if:
+              - condition: template
+                value_template: "{{ lights | length > 0 }}"
+            then:
+              - action: light.turn_on
+                target:
+                  entity_id: !input lights
+                data:
+                  brightness_pct: !input cooking_brightness
+          - choose: []
+            default: !input on_cooking_start
+
+      - alias: Cooking stopped
+        conditions:
+          - condition: trigger
+            id: hob_off
+          # A hob that comes back from unavailable was not cooking.
+          - condition: template
+            value_template: >-
+              {{ trigger.from_state is not none
+                 and trigger.from_state.state not in
+                     hob_idle_states + ['unavailable', 'unknown'] }}
+        sequence:
+          - alias: Wait for the hood if the Bluetooth link is down
+            wait_template: "{{ states(fan) in ['on', 'off'] }}"
+            timeout:
+              minutes: 5
+            continue_on_timeout: false
+          - choose:
+              - alias: Fan running, start Delayed Off
+                conditions:
+                  - condition: state
+                    entity_id: !input fan
+                    state: "on"
+                  - condition: state
+                    entity_id: !input delayed_off_active
+                    state: "off"
+                sequence:
+                  - action: button.press
+                    target:
+                      entity_id: !input delayed_off_button
+                  - if:
+                      - condition: template
+                        value_template: >-
+                          {{ wind_down_brightness | int > 0
+                             and lights | select('is_state', 'on') | list | length > 0 }}
+                    then:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ lights | select('is_state', 'on') | list }}"
+                        data:
+                          brightness_pct: !input wind_down_brightness
+                  - choose: []
+                    default: !input on_wind_down
+              - alias: Fan already off and no countdown, so the hood has stopped
+                conditions:
+                  - condition: state
+                    entity_id: !input fan
+                    state: "off"
+                  - condition: state
+                    entity_id: !input delayed_off_active
+                    state: "off"
+                sequence:
+                  - if:
+                      - condition: template
+                        value_template: >-
+                          {{ lights | select('is_state', 'on') | list | length > 0 }}
+                    then:
+                      - action: light.turn_off
+                        target:
+                          entity_id: "{{ lights | select('is_state', 'on') | list }}"
+                  - choose: []
+                    default: !input on_finished
+
+      - alias: Countdown ended
+        conditions:
+          - condition: trigger
+            id: countdown_ended
+        sequence:
+          - choose:
+              - alias: Fan still running, so the countdown was cancelled
+                conditions:
+                  - condition: state
+                    entity_id: !input fan
+                    state: "on"
+                sequence:
+                  # Only lights that are still on: a light someone switched
+                  # off during the countdown stays off.
+                  - if:
+                      - condition: template
+                        value_template: >-
+                          {{ lights | select('is_state', 'on') | list | length > 0 }}
+                    then:
+                      - action: light.turn_on
+                        target:
+                          entity_id: "{{ lights | select('is_state', 'on') | list }}"
+                        data:
+                          brightness_pct: !input cooking_brightness
+                  - choose: []
+                    default: !input on_cancelled
+              - alias: Fan off, so the hood has stopped
+                conditions:
+                  - condition: state
+                    entity_id: !input fan
+                    state: "off"
+                sequence:
+                  - if:
+                      - condition: template
+                        value_template: >-
+                          {{ lights | select('is_state', 'on') | list | length > 0 }}
+                    then:
+                      - action: light.turn_off
+                        target:
+                          entity_id: "{{ lights | select('is_state', 'on') | list }}"
+                  - choose: []
+                    default: !input on_finished
