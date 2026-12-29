@@ -58,6 +58,7 @@ Tested with the Novy Pureline Pro and the Novy Cloud extractor hoods.
 |---|---|
 | [Configuration](docs/configuration.md) | Discovery, manual set-up by MAC address, the options |
 | [Entities](docs/entities.md) | Every entity, and how *Delayed Off* works |
+| [Dashboard card](docs/dashboard-card.md) | The built-in card, its options, and what is on it |
 | [Actions](docs/actions.md) | `send_command`: sending raw frames and reading the reply |
 | [Blueprints](docs/blueprints.md) | Ready-made automations: the hood follows the hob, a grease filter reminder |
 | [Troubleshooting](docs/troubleshooting.md) | Discovery problems and the debug log |

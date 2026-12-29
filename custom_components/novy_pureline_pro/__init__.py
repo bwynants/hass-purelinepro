@@ -6,6 +6,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
+from .card import async_setup_card
 from .const import DOMAIN, PLATFORMS
 from .coordinator import (
     PurelineProConfigEntry,
@@ -18,8 +19,9 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register services; config entries are set up separately."""
+    """Register services and the card; config entries are set up separately."""
     async_setup_services(hass)
+    await async_setup_card(hass)
     return True
 
 
